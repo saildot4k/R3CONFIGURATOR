@@ -14,6 +14,9 @@ set(IRX_FILES
     usbmass_bd_mini
     mx4sio_bd_mini
     ps2dev9
+    dvrdrv
+    dvrmisc
+    rmmanx
     ata_bd
     ps2hdd
     ps2fs

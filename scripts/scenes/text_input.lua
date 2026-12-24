@@ -627,13 +627,8 @@ local function getRawPadNow(ctx)
   if type(raw) == "number" then
     return raw
   end
-  if Pads and Pads.get then
-    local ok, v = pcall(Pads.get, 0)
-    if ok and type(v) == "number" then
-      return v
-    end
-  end
-  return 0
+  local common = ctx and ctx._ and ctx._.common
+  return (common and common.peekRawPad and common.peekRawPad(0)) or 0
 end
 
 local function getNominalFps(ctx, _)

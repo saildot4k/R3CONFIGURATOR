@@ -9,6 +9,7 @@
 #define Device_MMCE (1 << 4)   // MMCE
 #define Device_BDM (1 << 5)    // Catch-all for BDM, only used by devices_guess_device_type
 #define Device_XFROM (1 << 6)  // XFROM external flash (DESR)
+#define Device_Remote (1 << 7) // Built-in PSX (DESR) infrared receiver
 
 // Load basic IOP modules (iomanX, fileXio, sio2man, mcman, mcserv, padman) and init device services.
 // Will reboot IOP and reinitialize device services on every call.
@@ -23,7 +24,7 @@ int device_init(void);
 // - "hdd" (both exFAT and APA)
 // - "usb"
 // - "mx4sio"
-// MX4SIO and MMCE are incompatible, so loading MMCE after MX4SIO will reinitialize IOP and vice versa
+// Switching between MMCE and MX4SIO reboots the IOP before loading the new driver.
 // Returns 0 on success, negative number if failed
 int device_init_load_modules(const char *name);
 

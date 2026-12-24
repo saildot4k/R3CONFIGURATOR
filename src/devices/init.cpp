@@ -3,6 +3,7 @@
 #include "devices/pad.h"
 #include <iopcontrol.h>
 #include <loadfile.h>
+#include <rom0_info.h>
 #include <sbv_patches.h>
 #include <sifrpc.h>
 #include <stdint.h>
@@ -48,6 +49,9 @@ IRX_DEFINE(usbmass_bd_mini);
 IRX_DEFINE(mx4sio_bd_mini);
 IRX_DEFINE(mmceman);
 IRX_DEFINE(ps2dev9);
+IRX_DEFINE(dvrdrv);
+IRX_DEFINE(dvrmisc);
+IRX_DEFINE(rmmanx);
 IRX_DEFINE(ata_bd);
 IRX_DEFINE(ps2hdd);
 IRX_DEFINE(ps2fs);
@@ -75,7 +79,11 @@ static ModuleListEntry moduleList[] = {
     // MMCE
     INT_MODULE(mmceman, NULL, Device_MMCE),
     // DEV9
-    INT_MODULE(ps2dev9, NULL, Device_HDD | Device_XFROM),
+    INT_MODULE(ps2dev9, NULL, Device_HDD | Device_XFROM | Device_Remote),
+    // PSX remote via the DVR processor
+    INT_MODULE(dvrdrv, NULL, Device_Remote),
+    INT_MODULE(dvrmisc, NULL, Device_Remote),
+    INT_MODULE(rmmanx, NULL, Device_Remote),
     // BDM
     INT_MODULE(bdm, NULL, Device_USB | Device_HDD | Device_MX4SIO),
     INT_MODULE(bdmfs_fatfs, NULL, Device_USB | Device_HDD | Device_MX4SIO),
@@ -126,7 +134,7 @@ static int load_module(ModuleListEntry *mod) {
   printf("devices_init: loaded %s with id: %d, ret:%d\n", mod->name, ret, iopret);
   if (ret < 0)
     return ret;
-  if (iopret == 1)
+  if (iopret < 0 || iopret == 1)
     ret = -2;
 
   // Delay to prevent ps2hdd module from hanging
@@ -174,10 +182,18 @@ int device_init(void) {
   // Initialize basic modules
   int r = init_modules(Device_Basic);
 
+  // The remote is optional. Only bind librm after its RPC server is loaded.
+  bool remoteReady = false;
+  if (r == 0 && IsDESRMachine()) {
+    remoteReady = init_modules(Device_Remote) == 0;
+    if (!remoteReady)
+      printf("devices_init: PSX remote modules unavailable\n");
+  }
+
   // Initialize device services
   fileXioInit();
   mc_init();
-  pad_init();
+  pad_init(remoteReady);
 
   return r;
 }
@@ -208,7 +224,6 @@ static uint32_t device_string_to_type(const char *name) {
 // - "hdd" (both exFAT and APA)
 // - "usb"
 // - "mx4sio"
-// MX4SIO and MMCE are incompatible, so loading MMCE after MX4SIO will reinitialize IOP and vice versa
 // Returns 0 on success, negative number if failed
 int device_init_load_modules(const char *name) {
   uint32_t type = device_string_to_type(name);
@@ -218,10 +233,11 @@ int device_init_load_modules(const char *name) {
   if ((loadedDevices & type) == type)
     return 0;
 
-  int res = 0;
-  if (((type & Device_MX4SIO) && (loadedDevices & Device_MMCE)) || ((type & Device_MMCE) && (loadedDevices & Device_MX4SIO))) {
-    // MX4SIO and MMCE modules are incompatible. Reinitialize IOP first.
-    if ((res = device_init()))
+  // MX4SIO reserves the second memory card port. Switching to MMCE must release it.
+  if ((type == Device_MMCE && (loadedDevices & Device_MX4SIO)) ||
+      (type == Device_MX4SIO && (loadedDevices & Device_MMCE))) {
+    int res = device_init();
+    if (res != 0)
       return res;
   }
 

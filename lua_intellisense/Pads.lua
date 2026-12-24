@@ -57,13 +57,14 @@ PAD_TYPE_EX_TSURICON = 0x100;
 ---@type padtypes
 PAD_TYPE_EX_JOGCON = 0x300;
 
---- Gets the currently pressed buttons for a specific port
+--- Gets the currently pressed buttons. Port 0 includes the PSX remote.
 ---@param port integer which port to check
+---@param swapButtons? boolean use Circle for remote confirm and Cross for back
 ---@return integer ret currently pressed buttons
 ---@see Pads.check
 --- if no parameter passed, port 0 is assumed
 ---@overload fun():integer
-function Pads.get(port) end
+function Pads.get(port, swapButtons) end
 
 ---gets the position of the left stick as coordinates
 ---@param port integer which port to check

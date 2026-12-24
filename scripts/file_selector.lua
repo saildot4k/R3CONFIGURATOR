@@ -345,7 +345,7 @@ function file_selector.getDevices(context, opts)
   local isBblFileType = (fileType == "ps2bbl_ini" or fileType == "psxbbl_ini")
   local includeBblHddPairs = (context == "path_only" or context == "config_ini") and isBblFileType
 
-  local function addXfromPathOnly(out, addedStatic, opts)
+  local function addXfrom(out, addedStatic, opts)
     if not isRuntimePsx() then return end
     opts = opts or {}
     local marker = "xfrom:"
@@ -414,13 +414,6 @@ function file_selector.getDevices(context, opts)
       end
     end
   end
-  local function addXfromMbr(out, addedStatic)
-    if not isRuntimePsx() then return end
-    local marker = "xfrom:"
-    if addedStatic and addedStatic[marker] then return end
-    table.insert(out, withFlags({ name = marker, desc = dev.xfrom or "XFROM (PSX ONLY!)", deviceType = "xfrom" }))
-    if addedStatic then addedStatic[marker] = true end
-  end
   local function addBdmById(out, addedBdm, deviceId, opts)
     for _, opt in ipairs(BDM_OPTIONS) do
       if opt.deviceId == deviceId then
@@ -474,7 +467,7 @@ function file_selector.getDevices(context, opts)
     end
     if includePsxXfromPathOnly then
       -- PSXBBL-only: expose XFROM ELF browsing, pinned at the bottom.
-      addXfromPathOnly(out, addedStatic, addOpts)
+      addXfrom(out, addedStatic, addOpts)
     end
     return out
   end
@@ -502,7 +495,7 @@ function file_selector.getDevices(context, opts)
   if isMbr or isOsdPathPicker then addStaticByName(out, addedStatic, "hdd1:", addOpts) end
   addBdmById(out, addedBdm, "ata0", addOpts)
   if isMbr or isOsdPathPicker then addBdmById(out, addedBdm, "ata1", addOpts) end
-  if isMbr then addXfromMbr(out, addedStatic) end
+  if isMbr or isOsdPathPicker then addXfrom(out, addedStatic) end
 
   -- Keep any other supported devices after the preferred block.
   for _, s in ipairs(STATIC) do
