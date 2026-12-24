@@ -20,30 +20,12 @@ static int lua_gettype(lua_State *L) {
 
 static int lua_getpad(lua_State *L) {
   int argc = lua_gettop(L);
-  if (argc != 0 && argc != 1)
+  if (argc > 2)
     return luaL_error(L, "wrong number of arguments");
-  int port = 0;
-  if (argc == 1) {
-    port = luaL_checkinteger(L, 1);
-    if (port > 1)
-      return luaL_error(L, "wrong port number.");
-  }
-
-  padButtonStatus buttons;
-  memset(&buttons, 0, sizeof(buttons));
-  uint32_t paddata = 0;
-  int ret;
-
-  int state = padGetState(port, 0);
-
-  if ((state == PAD_STATE_STABLE) || (state == PAD_STATE_FINDCTP1)) {
-    ret = padRead(port, 0, &buttons);
-    if (ret != 0) {
-      paddata = 0xffff ^ buttons.btns;
-    }
-  }
-
-  lua_pushinteger(L, paddata);
+  int port = luaL_optinteger(L, 1, 0);
+  if (port < 0 || port > 1)
+    return luaL_error(L, "wrong port number.");
+  lua_pushinteger(L, pad_buttons(port, lua_toboolean(L, 2)));
   return 1;
 }
 

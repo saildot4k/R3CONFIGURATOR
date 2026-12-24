@@ -1741,11 +1741,11 @@ local function runSelectConfig(s, pad)
 
     if s.context == "mbr" and not s.mbrConfigDevice then
       local options = {}
-      if not hideRuntimeHddDevices() then
-        options[#options + 1] = { label = dev_str.hdd or "APA-formatted HDD", device = "hdd" }
-      end
       if isRuntimePsx() then
         options[#options + 1] = { label = dev_str.xfrom or "XFROM (PSX ONLY!)", device = "xfrom" }
+      end
+      if not hideRuntimeHddDevices() then
+        options[#options + 1] = { label = dev_str.hdd or "APA-formatted HDD", device = "hdd" }
       end
       if #options == 0 then
         drawNoCompatibleDevices()

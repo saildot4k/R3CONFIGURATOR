@@ -225,13 +225,13 @@ function System.listHddPartitions(hddNum) end
 --- Native mappings include: "mc" basic MC/pad/file services; "mmce" mmceman; "usb" BDM/FATFS/usbd_mini/usbmass_bd_mini;
 --- "mx4sio" BDM/FATFS/mx4sio_bd_mini; "hdd" DEV9/BDM/FATFS/ATA via ata_bd plus APA via ps2hdd/ps2fs;
 --- "xfrom" DEV9/extflash/xfromman. Browser ATA/exFAT entries such as ata0/ata1 use the "hdd" stack.
---- Already-loaded modules are skipped. Loading MX4SIO after MMCE, or MMCE after MX4SIO, reinitializes IOP first.
+--- Already-loaded modules are skipped. Switching between MMCE and MX4SIO reboots the IOP.
 --- @param name string module name
 --- @return integer 0 success, -1 unknown name, -2 load failed
 function System.loadModules(name) end
 
 --- Reboots the IOP and reloads the basic memory card/pad/file services.
---- The path picker uses this before browsing mc1 after MMCE or MX4SIO has been loaded.
+--- The path picker uses this before browsing mc1 after MX4SIO has been loaded.
 --- @return integer 0 success, negative value on failure
 function System.resetIOP() end
 

@@ -4,7 +4,8 @@
 #include <libpad.h>
 #include <stdint.h>
 
-void pad_init();
+void pad_init(bool enableRemote);
+uint32_t pad_buttons(int port, bool swapButtons = false);
 int isButtonPressed(uint32_t button);
 void pad_deinit(void);
 

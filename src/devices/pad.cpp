@@ -1,12 +1,18 @@
 #include "devices/pad.h"
 #include <kernel.h>
 #include <stdio.h>
-#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
-static char padBuf[256] __attribute__((aligned(64)));
+// Some PS2SDK releases omit the C++ linkage guard in librm.h.
+extern "C" {
+#include <librm.h>
+}
 
-int port, slot;
+static char padBuf[256] __attribute__((aligned(64)));
+static unsigned char remoteBuf[256] __attribute__((aligned(64)));
+static bool remoteOpen = false;
+static constexpr int remotePort = 1;
 
 static int waitPadReadyState(int p, int s, int maxPolls) {
   int state = PAD_STATE_DISCONN;
@@ -55,54 +61,122 @@ static void tryEnableAnalogMode(int p, int s) {
   printf("devices_pad: analog request ret=%d current_mode=%d\n", setRet, cur);
 }
 
-struct padButtonStatus readPad(int port, int slot) {
-  struct padButtonStatus buttons;
-  int ret;
+// Map the PSX remote to pad inputs, following pcm720's NHDDL remote support.
+static uint32_t remoteButtons(bool swapButtons) {
+  remote_data data = {};
+  RMMan_Read(remotePort, 0, &data);
+  if (data.status != RM_KEYPRESSED)
+    return 0;
 
-  do {
-    ret = padGetState(port, slot);
-  } while ((ret != PAD_STATE_STABLE) && (ret != PAD_STATE_FINDCTP1));
+  // DESR remote modes 1, 2 and 3 differ only in the device byte.
+  uint32_t key = data.button;
+  if ((key & 0xff) == RM_DESR_MODE_2 || (key & 0xff) == RM_DESR_MODE_3)
+    key = (key & ~0xffu) | RM_DESR_MODE_1;
 
-  ret = padRead(port, slot, &buttons);
+  switch (key) {
+  // The UI swaps the raw pad mask later. Keep the labeled remote actions fixed.
+  case RM_DESR_ENTER:
+  case RM_DESR_CIRCLE:
+  case RM_DVD_ENTER:
+    return swapButtons ? PAD_CIRCLE : PAD_CROSS;
+  case RM_DESR_CROSS_BACK:
+  case RM_DESR_RETURN:
+  case RM_DVD_RETURN:
+    return swapButtons ? PAD_CROSS : PAD_CIRCLE;
+  case RM_PS2_CROSS:
+    return PAD_CROSS;
+  case RM_PS2_CIRCLE:
+    return PAD_CIRCLE;
+  case RM_DESR_START:
+  case RM_PS2_START:
+    return PAD_START;
+  case RM_DESR_SELECT:
+  case RM_PS2_SELECT:
+    return PAD_SELECT;
+  case RM_DESR_UP:
+  case RM_PS2_UP:
+  case RM_DVD_UP:
+    return PAD_UP;
+  case RM_DESR_DOWN:
+  case RM_PS2_DOWN:
+  case RM_DVD_DOWN:
+    return PAD_DOWN;
+  case RM_DESR_LEFT:
+  case RM_PS2_LEFT:
+  case RM_DVD_LEFT:
+    return PAD_LEFT;
+  case RM_DESR_RIGHT:
+  case RM_PS2_RIGHT:
+  case RM_DVD_RIGHT:
+    return PAD_RIGHT;
+  case RM_DESR_SQUARE_VIEW:
+  case RM_PS2_SQUARE:
+    return PAD_SQUARE;
+  case RM_DESR_TRIANGLE_OPTION:
+  case RM_PS2_TRIANGLE:
+    return PAD_TRIANGLE;
+  case RM_DESR_L1_PREV:
+  case RM_PS2_L1:
+    return PAD_L1;
+  case RM_DESR_R1_NEXT:
+  case RM_PS2_R1:
+    return PAD_R1;
+  case RM_DESR_L2_SCAN_BACK:
+  case RM_PS2_L2:
+    return PAD_L2;
+  case RM_DESR_R2_SCAN_FORW:
+  case RM_PS2_R2:
+    return PAD_R2;
+  case RM_DESR_L3:
+  case RM_PS2_L3:
+    return PAD_L3;
+  case RM_DESR_R3:
+  case RM_PS2_R3:
+    return PAD_R3;
+  default:
+    return 0;
+  }
+}
 
-  return buttons;
+uint32_t pad_buttons(int port, bool swapButtons) {
+  uint32_t mask = (port == 0 && remoteOpen) ? remoteButtons(swapButtons) : 0;
+  int state = padGetState(port, 0);
+  padButtonStatus buttons = {};
+  if ((state == PAD_STATE_STABLE || state == PAD_STATE_FINDCTP1) && padRead(port, 0, &buttons))
+    mask |= 0xffff ^ buttons.btns;
+  return mask;
 }
 
 int isButtonPressed(uint32_t button) {
-  int ret;
-  uint32_t paddata;
-
-  struct padButtonStatus padbuttons;
-
-  while (((ret = padGetState(0, 0)) != PAD_STATE_STABLE) && (ret != PAD_STATE_FINDCTP1) && (ret != PAD_STATE_DISCONN))
-    ; // more error check ?
-  if (padRead(0, 0, &padbuttons) != 0) {
-    paddata = 0xffff ^ padbuttons.btns;
-    if (paddata & button)
-      return 1;
-  }
-  return 0;
+  return (pad_buttons(0) & button) != 0;
 }
 
-void pad_init() {
+void pad_init(bool enableRemote) {
   printf("devices_pad: initializing\n");
-  int ret;
-
   padInit(0);
 
-  port = 0; // 0 -> Connector 1, 1 -> Connector 2
-  slot = 0; // Always zero if not using multitap
+  if (padPortOpen(0, 0, padBuf))
+    tryEnableAnalogMode(0, 0);
+  else
+    printf("devices_pad: padPortOpen failed\n");
 
-  if ((ret = padPortOpen(port, slot, padBuf)) == 0) {
-    printf("devices_pad: padOpenPort failed: %d\n", ret);
-    SleepThread();
+  if (enableRemote && RMMan_Init() > 0) {
+    memset(remoteBuf, 0, sizeof(remoteBuf));
+    remoteOpen = RMMan_Open(remotePort, 0, remoteBuf) > 0;
+    if (!remoteOpen)
+      RMMan_End();
   }
-
-  tryEnableAnalogMode(port, slot);
+  if (enableRemote && !remoteOpen)
+    printf("devices_pad: PSX remote unavailable\n");
 }
 
 void pad_deinit(void) {
   printf("devices_pad: closing\n");
-  padPortClose(port, slot);
+  if (remoteOpen) {
+    RMMan_Close(remotePort, 0);
+    RMMan_End();
+    remoteOpen = false;
+  }
+  padPortClose(0, 0);
   padEnd();
 }

@@ -133,6 +133,7 @@ target_link_libraries(${EE_BIN}
     patches
     fileXio
     pad
+    rm
     libdebug.a
     lua
     math3d

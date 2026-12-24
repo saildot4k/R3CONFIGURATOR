@@ -316,11 +316,8 @@ local function updateGlobalHintPadPressAnims(runtime)
   local rawPad = 0
   if type(runtime.currentRawPad) == "number" then
     rawPad = runtime.currentRawPad
-  elseif Pads and Pads.get then
-    local ok, v = pcall(Pads.get, 0)
-    if ok and type(v) == "number" then
-      rawPad = v
-    end
+  else
+    rawPad = common.peekRawPad(0) or 0
   end
 
   local pressIn = clampHintUnit(common.PAD_HINT_ICON_PRESS_LERP_IN or 0.55)
@@ -2374,7 +2371,7 @@ function common.peekRawPad(port)
   if not (Pads and Pads.get) then
     return nil
   end
-  local ok, pad = pcall(Pads.get, port or 0)
+  local ok, pad = pcall(Pads.get, port or 0, common.SWAP_CROSS_CIRCLE)
   if ok and type(pad) == "number" then
     return pad
   end
@@ -2567,7 +2564,7 @@ end
 -- Get pad with repeat logic; updates ctx.prevPad/ctx.holdFrameCount/ctx.holdRepeatCountdown/ctx.holdRepeatCount.
 -- Repeat matches wLaunchELF: immediate press, 400ms hold delay, ~12Hz for 20 repeats, then ~25Hz.
 function common.getPadEffective(ctx)
-  local pad = Pads.get(0)
+  local pad = Pads.get(0, common.SWAP_CROSS_CIRCLE)
   if type(ctx) == "table" then
     ctx._rawPadNow = pad
     ctx._rawPadLogicalNow = common.remapCrossCircleMask(pad)
@@ -2662,17 +2659,10 @@ function common.beginTextInput(ctx, opts)
   ctx.textInputGridHorizontalHoldCountdown = nil
   ctx.textInputGridHorizontalHoldRepeatCount = nil
   local suppressCrossOnEntry = false
-  local entryRawPad = nil
-  if Pads and Pads.get then
-    local okPad, rawPad = pcall(Pads.get, 0)
-    if okPad and type(rawPad) == "number" then
-      entryRawPad = rawPad
-      local logicalPad = rawPad
-      if common.remapCrossCircleMask then
-        logicalPad = common.remapCrossCircleMask(logicalPad)
-      end
-      suppressCrossOnEntry = (logicalPad & (common.PAD_CROSS or 0)) ~= 0
-    end
+  local entryRawPad = common.peekRawPad(0)
+  if entryRawPad then
+    local logicalPad = common.remapCrossCircleMask(entryRawPad)
+    suppressCrossOnEntry = (logicalPad & common.PAD_CROSS) ~= 0
   else
     local lastMask = tonumber(ctx._lastPadEffective) or 0
     suppressCrossOnEntry = (lastMask & (common.PAD_CROSS or 0)) ~= 0
