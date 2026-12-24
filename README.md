@@ -20,8 +20,6 @@ Choose `Free McBoot`, `Free HDBoot`, `OSDMenu`, `HOSDMenu`, `OSDMenu MBR`, `PS2B
 
 - Hold __SELECT__ while booting to force all devices/choices to be shown. Your configuration file is still applied for hiding/showing apps to configure.
 
-- On a PSX (DESR), the built-in infrared receiver works alongside the controller. Use the remote's arrows to navigate, Enter or Circle to confirm, and Back or Return to cancel. View acts as Square and Option acts as Triangle. These mappings follow [pcm720's NHDDL implementation](https://github.com/pcm720/nhddl/commit/39389aa3d42a385eef3ffa92eaa0390f8f45a339), with Enter and Back kept consistent when you swap the controller buttons.
-
 
 <details>
 
