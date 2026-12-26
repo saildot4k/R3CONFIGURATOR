@@ -10,8 +10,6 @@ Launch `r3configurator.elf` from your preferred loader. The executable contains 
 
 R3Configurator reads `r3configurator.cnf` next to the ELF.
 
-Press **Back** on the main screen to open the exit prompt. **Cross** confirms and **Circle** cancels by default. With `swap_buttons=1`, **Circle** confirms and **Cross** cancels.
-
 Hold **SELECT** from launch until the splash appears to expose PSX and HDD choices regardless of ROM detection. The `show_*` settings still apply.
 
 Choose an application, then a device and file if prompted. Empty memory card slots are hidden. When only one device is available, the editor skips the device list. If the file is missing, R3Configurator opens defaults in memory. **START** saves to the selected location and creates the directory if needed. Backing out with unsaved changes offers Save, Discard and Cancel.
