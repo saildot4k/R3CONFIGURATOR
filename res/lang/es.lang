@@ -555,4 +555,3 @@ hint.right=Derecha
 hint.load=Cargar
 path_picker.path_too_long=Longitud máxima de la ruta en bytes
 menu_entries.limit=El menú admite hasta 200 entradas activas.
-editor.backup_left=Copia conservada

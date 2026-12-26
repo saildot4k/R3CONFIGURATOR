@@ -1,4 +1,4 @@
-# Each resource is a byte array linked into the EE executable.
+# The subset font and language catalogs are embedded as byte arrays.
 function(embed_asset name path)
   if(NOT IS_ABSOLUTE "${path}")
     set(path "${CMAKE_CURRENT_SOURCE_DIR}/res/${path}")
@@ -25,10 +25,29 @@ embed_asset(ui_font "${UI_FONT}")
 foreach(code en de es fr pl pt)
   embed_asset(lang_${code} lang/${code}.lang)
 endforeach()
+# Decode the art on the build host, independently of the EE toolchain.
+find_program(HOST_CXX NAMES c++ g++ clang++ NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+set(TEXTURE_TOOL "${CMAKE_CURRENT_BINARY_DIR}/png2texture")
+add_custom_command(OUTPUT "${TEXTURE_TOOL}"
+  COMMAND "${HOST_CXX}" -std=c++17 "-I${CMAKE_CURRENT_SOURCE_DIR}/src"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tools/png2texture.cpp" -lpng -o "${TEXTURE_TOOL}"
+  DEPENDS tools/png2texture.cpp src/button.hpp
+  COMMENT "Building host PNG converter" VERBATIM)
+
+function(embed_texture name path)
+  set(source "${CMAKE_CURRENT_SOURCE_DIR}/res/${path}")
+  set(output "${CMAKE_CURRENT_BINARY_DIR}/texture_${name}.cpp")
+  add_custom_command(OUTPUT "${output}"
+    COMMAND "${TEXTURE_TOOL}" "${source}" "${output}" "${name}" ${ARGN}
+    DEPENDS "${source}" "${TEXTURE_TOOL}" embed.cmake
+    COMMENT "Converting ${path} to a GS texture" VERBATIM)
+  set(SOURCES ${SOURCES} "${output}" PARENT_SCOPE)
+endfunction()
+
 foreach(image title loading logo_freehdboot logo_freemcboot logo_hosdmenu
               logo_osdmenu logo_osdmenu_mbr logo_ps2bbl logo_psxbbl)
-  embed_asset(${image}_png ${image}.png)
+  embed_texture(${image} ${image}.png)
 endforeach()
 foreach(button circle cross triangle square start select L1 R1 L2 R2 L3 R3 up down left right)
-  embed_asset(${button}_png buttons/${button}.png)
+  embed_texture(${button} buttons/${button}.png --button)
 endforeach()

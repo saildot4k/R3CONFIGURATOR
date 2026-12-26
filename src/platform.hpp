@@ -25,9 +25,24 @@ inline string workingDirectory(string cwd) {
     device = "mx4sio";
   else if (device == "ata") device = "ata0";
   if (cwd.back() == ':') cwd += '/';
-  if ((starts(device, "usb") || starts(device, "ata") || device == "mx4sio") && cwd[colon + 1] != '/')
+  if (!starts(device, "hdd") && cwd[colon + 1] != '/')
     cwd.insert(colon + 1, "/");
   cwd.replace(0, colon, device);
+  return cwd;
+}
+
+// A loader can supply a stale folder after moving an ELF to the root.
+// Only recover on the same volume and with positive evidence for both paths.
+inline string launchDirectory(const string &elf, Read (*probe)(const string &)) {
+  string cwd = workingDirectory(elf);
+  auto colon = cwd.rfind(':');
+  if (colon == string::npos) return cwd;
+  auto slash = cwd.find('/', colon + 1);
+  if (slash == string::npos || slash + 1 == cwd.size()) return cwd;
+  string name = elf.substr(elf.find_last_of("/\\:") + 1);
+  if (name.size() <= 4 || lower(name.substr(name.size() - 4)) != ".elf") return cwd;
+  string root = cwd.substr(0, slash + 1);
+  if (probe(cwd + name) == Read::Missing && probe(root + name) == Read::Ok) return root;
   return cwd;
 }
 
@@ -42,7 +57,6 @@ bool removeFile(const string &path);
 struct Document {
   string path, original;
   bool exists = false;
-  bool backupLeft = false;
   Config config;
   bool open(App app, const string &file);
   bool changed() const;
@@ -110,6 +124,7 @@ struct View {
 void configure(const Config &settings, const string &cwd);
 void shutdownDisplay();
 Key waitKey(const View &view, int selection);
+void showNotice(const View &view, int milliseconds);
 void loading(const string &message);
 string languageData(const string &code);
 } // namespace r3

@@ -100,20 +100,49 @@ bool enumerate(const string &path, vector<File> &files) {
   return r == 0;
 }
 
-// IOP modules return different error numbers. Confirm absence by reading
-// the nearest accessible parent, including for a new SYS-CONF directory.
+// Confirm absence in the nearest accessible parent, including when a
+// directory like SYS-CONF doesn't exist yet. Don't apply the browser's
+// entry limit or build a full listing for a single file lookup.
 bool missing(string path) {
   while (true) {
     auto slash = path.rfind('/');
     if (slash == string::npos) return false;
-    vector<File> files;
-    if (enumerate(path.substr(0, slash + 1), files)) {
-      string name = lower(path.substr(slash + 1));
-      for (auto &f : files) if (lower(f.name) == name) return false;
-      return true;
+    const string parent = path.substr(0, slash + 1);
+    int fd = fileXioDopen(parent.c_str());
+    if (fd < 0) {
+      path.resize(slash);
+      continue;
     }
-    path.resize(slash);
+    const string name = lower(path.substr(slash + 1));
+    iox_dirent_t entry = {};
+    int result;
+    while ((result = fileXioDread(fd, &entry)) > 0) {
+      entry.name[sizeof(entry.name) - 1] = 0;
+      if (lower(entry.name) == name) break;
+    }
+    if (fileXioDclose(fd) < 0 || result > 0) return false;
+    if (result == 0) return true;
+
+    // MMCEMAN can return -1 for both end of directory and a read error.
+    // Cross-check the exact path before allowing defaults or a new file.
+    if (result != -1 || !starts(path, "mmce")) return false;
+    iox_stat_t stat = {};
+    if (fileXioGetStat(path.c_str(), &stat) != -1) return false;
+    int check = fileXioOpen(path.c_str(), FIO_O_RDONLY, 0);
+    if (check >= 0) fileXioClose(check);
+    return check == -1 && directory(parent);
   }
+}
+
+Read probeElf(const string &path) {
+  Access access(path);
+  if (access.path.empty()) return Read::Error;
+  int fd = fileXioOpen(access.path.c_str(), FIO_O_RDONLY, 0);
+  if (fd < 0) return missing(access.path) ? Read::Missing : Read::Error;
+  char magic[4];
+  int n = fileXioRead(fd, magic, sizeof(magic));
+  bool valid = n == 4 && std::equal(magic, magic + 4, "\177ELF");
+  return fileXioClose(fd) >= 0 && valid ? Read::Ok : Read::Error;
 }
 } // namespace
 
@@ -167,8 +196,7 @@ Write writeFile(const string &path, const string &data, bool create) {
   }
   // mcman recreates an existing file only when sceMcFileCreateFile
   // (FIO_O_CREAT) is set. TRUNC alone leaves the old tail on a shorter save.
-  int flags = FIO_O_WRONLY | FIO_O_TRUNC | FIO_O_CREAT;
-  if (create) flags |= FIO_O_EXCL;
+  int flags = FIO_O_WRONLY | FIO_O_CREAT | (create ? FIO_O_EXCL : FIO_O_TRUNC);
   int fd = fileXioOpen(file.c_str(), flags, 0666);
   if (fd < 0) return Write::Unopened;
   size_t i = 0;
@@ -197,6 +225,6 @@ Platform startup(const string &elf) {
     fileXioRead(rom, version, 4);
     fileXioClose(rom);
   }
-  return {workingDirectory(elf), all || IsDESRMachine(), all || std::atoi(version) < 220};
+  return {launchDirectory(elf, probeElf), all || IsDESRMachine(), all || std::atoi(version) < 220};
 }
 } // namespace r3

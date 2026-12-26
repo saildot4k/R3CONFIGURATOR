@@ -15,9 +15,9 @@
 #include <fileXio_rpc.h>
 
 // Macros for loading embedded IOP modules
-#define IRX_DEFINE(mod)                                                                                                                              \
-  extern uint32_t mod##_irx[];                                                                                                                       \
-  extern uint32_t size_##mod##_irx
+#define IRX_DEFINE(mod)             \
+  extern unsigned char mod##_irx[]; \
+  extern unsigned int size_##mod##_irx
 #define INT_MODULE(mod, argFunc, deviceType) {#mod, mod##_irx, &size_##mod##_irx, argFunc, deviceType}
 
 // Function used to initialize module arguments. Returned pointer must point to static or const data.
@@ -25,8 +25,8 @@ typedef const char *(*moduleArgFunc)(uint32_t *argLength);
 
 typedef struct ModuleListEntry {
   const char *name;
-  uint32_t *irx;
-  uint32_t *size;
+  unsigned char *irx;
+  unsigned int *size;
   moduleArgFunc argumentFunction;
   uint32_t type;
 } ModuleListEntry;

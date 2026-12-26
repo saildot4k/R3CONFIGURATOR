@@ -375,8 +375,9 @@ void UI::edit(const string &file) {
     if (!error.empty()) alert(t("editor.save_failed"), error, Page::SaveDialog);
     else {
       if (app == App::Settings) previous = doc.config;
-      alert(t("editor.saved"), doc.backupLeft ? t("editor.backup_left") + " " + file + ".r3bak" : file,
-            Page::SaveDialog);
+      View notice{t("editor.saved"), file, {}, {}, Scene::Dialog, background(app)};
+      notice.page = Page::SaveDialog;
+      showNotice(notice, 2000);
       if (!save) break;
     }
   }

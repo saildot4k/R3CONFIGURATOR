@@ -17,7 +17,7 @@ inline void normalizeXfrom(string &path) {
 }
 bool truth(const string &s);
 string titleId(const string &input);
-constexpr int defaultVideoDelayMs = 2000;
+constexpr int defaultVideoDelayMs = 1200;
 constexpr int maxVideoDelayMs = 10000;
 int videoDelayMs(const string &value);
 

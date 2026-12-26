@@ -555,4 +555,3 @@ hint.right=Droite
 hint.load=Charger
 path_picker.path_too_long=Longueur maximale du chemin en octets
 menu_entries.limit=Le menu accepte jusqu'à 200 entrées actives.
-editor.backup_left=Sauvegarde conservée

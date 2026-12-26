@@ -2,18 +2,19 @@
 #include "transition.hpp"
 #include "controls.hpp"
 #include "button.hpp"
+#include "textures.hpp"
 #include "glyphs.hpp"
 #include "devices/pad.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <malloc.h>
 #include <kernel.h>
 #include <timer.h>
 #include <dmaKit.h>
 #include <gsKit.h>
-#include <png.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
 
@@ -25,31 +26,7 @@ ASSET(lang_fr);
 ASSET(lang_de);
 ASSET(lang_pt);
 ASSET(lang_pl);
-ASSET(title_png);
-ASSET(loading_png);
-ASSET(logo_freemcboot_png);
-ASSET(logo_freehdboot_png);
-ASSET(logo_osdmenu_png);
-ASSET(logo_hosdmenu_png);
-ASSET(logo_osdmenu_mbr_png);
-ASSET(logo_ps2bbl_png);
-ASSET(logo_psxbbl_png);
-ASSET(cross_png);
-ASSET(circle_png);
-ASSET(square_png);
-ASSET(triangle_png);
-ASSET(start_png);
-ASSET(select_png);
-ASSET(L1_png);
-ASSET(R1_png);
-ASSET(L2_png);
-ASSET(R2_png);
-ASSET(L3_png);
-ASSET(R3_png);
-ASSET(up_png);
-ASSET(down_png);
-ASSET(left_png);
-ASSET(right_png);
+#undef ASSET
 
 namespace r3 {
 string languageData(const string &code) {
@@ -121,26 +98,13 @@ void upload(GSTEXTURE &tex, int w, int h, u32 *pixels) {
   tex.Vram = gsKit_vram_alloc(gs, gsKit_texture_size(w, h, tex.PSM), GSKIT_ALLOC_USERBUFFER);
   if (tex.Vram != GSKIT_ALLOC_ERROR) gsKit_texture_upload(gs, &tex);
   else tex.Width = 0;
-  free(pixels);
   tex.Mem = nullptr;
 }
 
-void image(GSTEXTURE &tex, unsigned char *bytes, unsigned size, bool button = false) {
-  png_image png = {};
-  png.version = PNG_IMAGE_VERSION;
-  if (!png_image_begin_read_from_memory(&png, bytes, size)) return;
-  png.format = PNG_FORMAT_RGBA;
-  auto *pixels = static_cast<u32 *>(memalign(128, PNG_IMAGE_SIZE(png)));
-  if (pixels && png_image_finish_read(&png, nullptr, pixels, 0, nullptr)) {
-    for (unsigned i = 0; i < png.width * png.height; ++i)
-      pixels[i] = (pixels[i] & 0xffffff) | ((((pixels[i] >> 24) + 1) / 2) << 24);
-    if (button && png.width == 32 && png.height == 32) prepareButton(pixels);
-    upload(tex, png.width, png.height, pixels);
-  } else free(pixels);
-  png_image_free(&png);
+void upload(GSTEXTURE &tex, const textures::Texture &image) {
+  upload(tex, image.width, image.height, image.pixels);
 }
 
-#define LOAD(tex, asset) image(tex, asset, size_##asset)
 // Cache just the visible primitives for the outgoing face, independent of list size.
 struct Primitive {
   GSTEXTURE *texture;
@@ -285,7 +249,7 @@ bool makeAtlas(const unsigned char *bytes, size_t length) {
   FT_Done_Face(face);
   FT_Done_FreeType(library);
   if (ok) upload(atlas, w, h, pixels);
-  else free(pixels);
+  free(pixels);
   return ok;
 }
 
@@ -676,10 +640,10 @@ bool prepareScreen(const Config &settings) {
     flip();
   }
   const u64 blackStart = GetTimerSystemTime();
-  LOAD(logos[7], title_png);
+  upload(logos[7], textures::title);
   if (startup) {
     GSTEXTURE loading = {};
-    LOAD(loading, loading_png);
+    upload(loading, textures::loading);
     if (mode != nativeMode) holdScreen(blackStart, videoDelayMs(settings.get("video_mode_delay")));
     showRetroGemGameID(gs);
     drawSplash(logos[7], loading);
@@ -712,22 +676,19 @@ void configure(const Config &settings, const string &cwd) {
   if (readFile(cwd + "font.ttf", font, 2 * 1024 * 1024) != Read::Ok ||
       !makeAtlas(reinterpret_cast<const unsigned char *>(font.data()), font.size()))
     makeAtlas(ui_font, size_ui_font);
-  LOAD(logos[0], logo_freemcboot_png);
-  LOAD(logos[1], logo_freehdboot_png);
-  LOAD(logos[2], logo_osdmenu_png);
-  LOAD(logos[3], logo_hosdmenu_png);
-  LOAD(logos[4], logo_osdmenu_mbr_png);
-  LOAD(logos[5], logo_ps2bbl_png);
-  LOAD(logos[6], logo_psxbbl_png);
-  struct Asset { unsigned char *data; unsigned size; };
-#define BUTTON(name) {name##_png, size_##name##_png}
-  const Asset icons[] = {
-    BUTTON(cross), BUTTON(circle), BUTTON(square), BUTTON(triangle), BUTTON(start), BUTTON(select),
-    BUTTON(L1), BUTTON(R1), BUTTON(L2), BUTTON(R2), BUTTON(L3), BUTTON(R3),
-    BUTTON(up), BUTTON(down), BUTTON(left), BUTTON(right)
+  const textures::Texture *const artwork[] = {
+    &textures::logo_freemcboot, &textures::logo_freehdboot, &textures::logo_osdmenu,
+    &textures::logo_hosdmenu, &textures::logo_osdmenu_mbr, &textures::logo_ps2bbl, &textures::logo_psxbbl
   };
-#undef BUTTON
-  for (int i = 0; i < 16; ++i) image(buttons[i], icons[i].data, icons[i].size, true);
+  const textures::Texture *const icons[] = {
+    &textures::cross, &textures::circle, &textures::square, &textures::triangle, &textures::start, &textures::select,
+    &textures::L1, &textures::R1, &textures::L2, &textures::R2, &textures::L3, &textures::R3,
+    &textures::up, &textures::down, &textures::left, &textures::right
+  };
+  static_assert(std::size(artwork) + 1 == std::size(logos)); // The splash uses the last slot.
+  static_assert(std::size(icons) == std::size(buttons));
+  for (size_t i = 0; i < std::size(artwork); ++i) upload(logos[i], *artwork[i]);
+  for (size_t i = 0; i < std::size(icons); ++i) upload(buttons[i], *icons[i]);
   // Count font and texture loading toward the minimum time the logo is visible.
   constexpr int minimumSplashMs = 2000;
   if (startup) holdScreen(splashStart, minimumSplashMs);
@@ -743,6 +704,14 @@ void shutdownDisplay() {
 
 void loading(const string &message) {
   draw({"R3CONFIGURATOR", message, {}}, 0, 1, {}, false);
+}
+
+void showNotice(const View &view, int milliseconds) {
+  enterView(view, 0, None, panelFrames);
+  holdScreen(GetTimerSystemTime(), milliseconds);
+  // A button held during the notice must not trigger the next menu.
+  pad = {};
+  pad.previous = pad_buttons(0, swapButtons);
 }
 
 Key waitKey(const View &view, int selection) {

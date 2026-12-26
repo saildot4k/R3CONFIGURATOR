@@ -13,7 +13,7 @@ set(EE_BIN_PKD "r3configurator.elf")
 set(OUTDIR "release" CACHE STRING "Release directory")
 
 # Options
-option(ENABLE_DEBUG "Enable debugging mode" OFF)
+option(ENABLE_DEBUG "Build the app at -O2 without LTO and keep C++ name demangling" OFF)
 option(POWERPC_UART "Enable PowerPC UART" OFF)
 
 set(SOURCES
@@ -56,10 +56,6 @@ endif()
 
 add_definitions(-DAPP_VERSION=\"${APP_VERSION_VALUE}\")
 
-if(ENABLE_DEBUG)
-  add_definitions(-DDEBUG)
-endif()
-
 if(POWERPC_UART)
   add_definitions(-DPOWERPC_UART)
 endif()
@@ -70,18 +66,30 @@ target_compile_features(${EE_BIN} PRIVATE cxx_std_17)
 target_compile_options(${EE_BIN} PRIVATE -Wall -ffunction-sections -fdata-sections
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti>)
 target_link_options(${EE_BIN} PRIVATE -Wl,--gc-sections)
+if(ENABLE_DEBUG OR CMAKE_BUILD_TYPE STREQUAL "Debug")
+    # Keep our objects out of LTO. The linker still needs its default
+    # plugin to read the prebuilt gsKit and dmaKit archives.
+    set(EE_OPTIMIZATIONS -O2)
+    target_compile_definitions(${EE_BIN} PRIVATE DEBUG)
+    target_compile_options(${EE_BIN} PRIVATE -fno-lto)
+else()
+    set(EE_OPTIMIZATIONS -Os -flto)
+    # libstdc++'s verbose terminate handler references the full name demangler.
+    target_sources(${EE_BIN} PRIVATE src/compact_diagnostics.cpp)
+    target_link_options(${EE_BIN} PRIVATE -Wl,--wrap=__cxa_demangle)
+endif()
+# Use the same optimization level when GCC compiles and links the EE code.
+target_compile_options(${EE_BIN} PRIVATE ${EE_OPTIMIZATIONS})
+target_link_options(${EE_BIN} PRIVATE ${EE_OPTIMIZATIONS})
 
 target_include_directories(${EE_BIN}
     PRIVATE
     src src/include
     $ENV{PS2DEV}/gsKit/include
-    $ENV{PS2SDK}/ports/include
-    $ENV{PS2SDK}/ports/include/zlib
 )
 
 target_link_directories(${EE_BIN}
     PRIVATE
-    $ENV{PS2SDK}/ports/lib
     $ENV{PS2DEV}/gsKit/lib
 )
 
@@ -94,8 +102,6 @@ target_link_libraries(${EE_BIN}
     r3_freetype
     gskit
     dmakit
-    png
-    z
     mc
 )
 

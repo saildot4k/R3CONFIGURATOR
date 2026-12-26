@@ -201,9 +201,12 @@ void UI::selectConfig() {
 }
 
 void UI::run() {
-  string data;
-  if (readFile(platform.cwd + "r3configurator.cnf", data) != Read::Ok) data.clear();
-  apply(Config::parse(data));
+  const string settingsFile = locations(App::Settings, platform.cwd, platform.psx, platform.hdd).front();
+  {
+    Document startup;
+    if (startup.open(App::Settings, settingsFile)) apply(startup.config);
+    else apply(Config::defaults(App::Settings));
+  }
   int sel = 0;
   while (true) {
     Rows rows;
@@ -238,7 +241,7 @@ void UI::run() {
       do { dismiss = waitKey(credits, sel); } while (dismiss != Back && dismiss != Triangle);
     } else if (k == Square) {
       app = App::Settings;
-      edit(locations(app, platform.cwd, platform.psx, platform.hdd).front());
+      edit(settingsFile);
     } else if (k == OK) {
       selectConfig();
     }
