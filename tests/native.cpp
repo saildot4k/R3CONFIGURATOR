@@ -16,12 +16,14 @@ static Strings screens;
 static vector<View> views;
 static string failWrite;
 static string failRecovery, failRemove;
+static string unavailable;
 static int writes;
 static bool cards[] = {true, true};
 bool cardPresent(int slot) { return cards[slot]; }
 
 Read readFile(const string &path, string &data, int limit) {
   assert(path.find(".r3bak") == string::npos);
+  if (!unavailable.empty() && starts(path, unavailable)) return Read::Unavailable;
   if (!disk.count(path)) return Read::Missing;
   data = disk[path];
   return int(data.size()) <= limit ? Read::Ok : Read::Error;
@@ -43,16 +45,37 @@ bool removeFile(const string &path) {
   return failRemove != path && disk.erase(path) != 0;
 }
 static Strings listed;
-bool list(const string &path, vector<File> &files) {
+Read list(const string &path, vector<File> &files) {
   listed.push_back(path);
+  if (!unavailable.empty() && starts(path, unavailable)) return Read::Unavailable;
   files = {{"BOOT.ELF", false}, {"other.txt", false}, {"CONFIG.INI", false}};
   if (path == "mc1:/") files.push_back({"PROFILE", true});
-  return true;
+  return Read::Ok;
 }
 void configure(const Config &, const string &) {}
-void loading(const string &) {}
+static vector<View> loadingViews;
+static Strings driverLoads;
+static int framesWaited, readyAfter;
+static bool cancelWait;
+bool deviceReady(const string &device) {
+  return device + ":" != unavailable && framesWaited >= readyAfter;
+}
+void loading(const View &view) {
+  assert(view.scene == Scene::Loading);
+  loadingViews.push_back(view);
+}
+void loadDrivers(const string &device) {
+  assert(loadingViews.size() == driverLoads.size() + 1);
+  driverLoads.push_back(device);
+}
+bool waitDeviceFrames(int frames, bool allowBack) {
+  assert(frames == 12 && !driverLoads.empty());
+  assert(allowBack == !loadingViews.back().hints.circle.empty());
+  framesWaited += frames;
+  return !(cancelWait && allowBack);
+}
 void showNotice(const View &view, int milliseconds) {
-  assert(milliseconds == 2000 && view.page == Page::SaveDialog && view.scene == Scene::Dialog);
+  assert(milliseconds == 2000 && view.page == Page::Notice && view.scene == Scene::Dialog);
   assert(view.hints.cross.empty() && view.hints.circle.empty());
   screens.push_back(view.title);
   views.push_back(view);
@@ -312,7 +335,7 @@ void organizedFiles() {
   string settings(std::istreambuf_iterator<char>{file}, {});
   auto bundled = Config::parse(settings);
   assert(bundled.organized() == settings);
-  assert(bundled.get("video_mode_delay") == std::to_string(defaultVideoDelayMs));
+  assert(settings.find("video_mode_delay") == string::npos);
 
   auto check = [](App app, const string &input, const Strings &expected) {
     auto cfg = Config::parse(input, app);
@@ -468,7 +491,7 @@ void recovery() {
   disk.clear();
   Document d;
   const string file = "mc0:/SYS-CONF/PS2BBL.INI";
-  assert(d.open(App::PS2BBL, file));
+  assert(d.open(App::PS2BBL, file) == Read::Ok);
   failRemove = failWrite = file;
   assert(d.save().find(file) != string::npos && disk.count(file) && d.changed());
   failRemove.clear();
@@ -492,7 +515,7 @@ void recovery() {
   assert(d.original == previous && d.changed() && disk.size() == 1);
   failRecovery.clear();
   disk[file] = "\xef\xbb\xbfKEY_READ_WAIT_TIME=1500\rDISC_STOP=1\r\nVIDEO_MODE=PAL\n";
-  assert(d.open(App::PS2BBL, file) && !d.changed());
+  assert(d.open(App::PS2BBL, file) == Read::Ok && !d.changed());
   assert(d.config.get("KEY_READ_WAIT_TIME") == "1500");
   int count = writes;
   assert(d.save().empty() && writes == count);
@@ -500,15 +523,15 @@ void recovery() {
   assert(d.save().empty() && starts(disk[file], "\xef\xbb\xbf") && !d.changed());
   assert(d.config.get("DISC_STOP") == "1" && d.config.get("VIDEO_MODE") == "PAL");
   disk[file] = "KEY_READ_WAIT_TIME=1500\rDISC_STOP=1\r";
-  assert(d.open(App::PS2BBL, file) && !d.changed());
+  assert(d.open(App::PS2BBL, file) == Read::Ok && !d.changed());
   d.config.set("KEY_READ_WAIT_TIME", "1234");
   assert(d.save().empty() && d.config.get("DISC_STOP") == "1");
   disk[file] = string(4097, '\r');
-  assert(!d.open(App::PS2BBL, file));
+  assert(d.open(App::PS2BBL, file) == Read::Error);
   disk[file] = string("abc\0def", 7);
-  assert(!d.open(App::PS2BBL, file));
+  assert(d.open(App::PS2BBL, file) == Read::Error);
   disk[file] = "VIDEO_MODE=PAL\n";
-  assert(d.open(App::PS2BBL, file));
+  assert(d.open(App::PS2BBL, file) == Read::Ok);
   d.config.set("unknown", string(128 * 1024, 'x'));
   assert(!d.save().empty() && disk[file] == "VIDEO_MODE=PAL\n" && disk.size() == 1);
 }
@@ -516,7 +539,7 @@ void recovery() {
 void storage() {
   Document d;
   string file = "mc0:/SYS-CONF/PS2BBL.INI";
-  assert(d.open(App::PS2BBL, file) && !d.exists && d.changed());
+  assert(d.open(App::PS2BBL, file) == Read::Ok && !d.exists && d.changed());
   assert(d.save().empty() && !d.changed());
   const string original = disk[file];
   d.config.set("EJECT_TRAY", "1");
@@ -665,10 +688,10 @@ void interface() {
   assert(views[5].scene == Scene::Editor && views[5].background == int(App::Settings));
   assert(views[6].hints.triangle == "Discard");
   const auto &options = views[5].rows;
-  assert(options[0].value == "AUTO" && options[1].value == "1200 ms");
-  assert(options[3].value == "English" && options[4].value == "QWERTY");
+  assert(options[0].value == "AUTO" && options[1].title == "Swap buttons");
+  assert(options[2].value == "English" && options[3].value == "QWERTY");
   for (const auto &row : options) assert(row.title != "Show eGSM");
-  assert(options[10].title == "Show PS2BBL");
+  assert(options[9].title == "Show PS2BBL");
 
   string file = "mc0:/SYS-CONF/OSDMENU.CNF";
   disk[file] = "OSDSYS_left_cursor=éx\n";
@@ -766,7 +789,7 @@ void newConfigurations() {
       disk.clear();
       int before = writes;
       Document doc;
-      assert(doc.open(app, file) && !doc.exists && doc.changed());
+      assert(doc.open(app, file) == Read::Ok && !doc.exists && doc.changed());
       assert(disk.empty() && writes == before);
       assert(doc.config.serialize() == Config::defaults(app).serialize());
       disk[file] = "# created after opening\n";
@@ -774,9 +797,9 @@ void newConfigurations() {
       disk.clear();
       assert(doc.save().empty() && disk.size() == 1 && writes == before + 1);
       assert(disk.at(file) == Config::defaults(app).organized());
-      assert(doc.open(app, file) && doc.exists && !doc.changed());
+      assert(doc.open(app, file) == Read::Ok && doc.exists && !doc.changed());
       disk[file] = string(128 * 1024 + 1, 'x');
-      assert(!doc.open(app, file) && writes == before + 1);
+      assert(doc.open(app, file) == Read::Error && writes == before + 1);
     }
   }
   disk.clear();
@@ -805,10 +828,10 @@ void workingDirectoryAliases() {
     presses = {Square, Down, Right, Start, Back, Back, OK};
     UI({cwd, true, true}).run();
     assert(presses.empty() && views.at(1).rows.at(0).value == "PAL");
-    assert(views.at(1).rows.at(1).value == "1200 ms");
+    assert(views.at(1).rows.at(1).value == "Off");
     assert(disk.size() == 1);
     auto saved = Config::parse(disk.at(file));
-    assert(saved.get("video_mode_delay") == "1300");
+    assert(saved.get("swap_buttons") == "1");
     assert(saved.get("custom_path") == device + "/BOOT.ELF");
 
     // Launch paths in edited files follow the launcher's own conventions.
@@ -835,7 +858,7 @@ void xfromLaunchPaths() {
     disk.clear();
     disk[file] = input;
     Document doc;
-    assert(doc.open(app, file) && !doc.changed());
+    assert(doc.open(app, file) == Read::Ok && !doc.changed());
     assert(doc.save().empty() && disk.at(file) == input);
     doc.config.set("custom_path", "xfrom0:/untouched");
     assert(doc.save().empty() && !doc.changed());
@@ -873,22 +896,132 @@ void xfromLaunchPaths() {
 }
 
 void videoSettings() {
-  assert(videoDelayMs("") == 1200 && videoDelayMs("bad") == 1200);
-  assert(videoDelayMs("2000") == 2000);
-  assert(videoDelayMs("0") == 0 && videoDelayMs("1250") == 1250);
-  assert(videoDelayMs("-1") == 1200 && videoDelayMs("999999999999") == 10000);
+  assert(Config::defaults(App::Settings).organized().find("video_mode_delay") == string::npos);
   disk.clear();
   views.clear();
   const string file = "mc0:/r3configurator.cnf";
-  disk[file] = "video_mode=480p\n";
-  presses = {Square, Down, Right, Triangle, L2, Start, Back, Back, OK};
+  const string legacy = "video_mode=480p\n\n"
+      "# Startup delay in milliseconds for non-native video modes (0-10000, 0 disables)\n"
+      "video_mode_delay = 0\n\n# personal note\nvideo_mode_delay=9999\ncustom=keep\n";
+  disk[file] = legacy;
+  presses = {Square, Back, Back, OK};
   UI({"mc0:/", true, true}).run();
-  assert(presses.empty() && views[3].rows[1].value == "1300 ms");
-  assert(views[4].rows[1].value == "1200 ms");
-  assert(Config::parse(disk[file]).get("video_mode_delay") == "0");
-  presses = {Square, Down, OK, Right, Up, OK, Start, Back, Back, OK};
+  assert(presses.empty() && disk.at(file) == legacy);
+  assert(views.at(1).rows.at(0).value == "480p" && views.at(1).rows.at(1).title == "Swap buttons");
+  presses = {Square, Right, Start, Back, Back, OK};
   UI({"mc0:/", true, true}).run();
-  assert(presses.empty() && Config::parse(disk[file]).get("video_mode_delay") == "1000");
+  const auto &saved = disk.at(file);
+  assert(presses.empty() && Config::parse(saved).get("video_mode") == "auto");
+  assert(saved.find("video_mode_delay") == string::npos && saved.find("# Startup delay") == string::npos);
+  assert(saved.find("# personal note") != string::npos && Config::parse(saved).get("custom") == "keep");
+  assert(Config::parse("video_mode_delay=42\n", App::OSD).organized().find("video_mode_delay=42") != string::npos);
+}
+
+void deviceLoading() {
+  disk.clear();
+  driverLoads.clear();
+  loadingViews.clear();
+  framesWaited = 0;
+  readyAfter = 24;
+  const auto file = locations(App::HOSD, "mc0:/", true, true).front();
+  disk[file] = "# existing\n";
+  for (int i = 0; i < 2; ++i) {
+    openTarget(App::HOSD);
+    presses.push_back(Back);
+    leaveTarget(App::HOSD);
+    UI({"mc0:/", true, true}).run();
+    assert(presses.empty() && framesWaited == 24 && driverLoads == Strings{"hdd0"});
+    const auto &view = loadingViews.at(0);
+    assert(view.title == "Initializing HDD modules..." && view.hints.circle.empty());
+    assert(view.subtitle == "Loading HDD drivers and mounting __sysconf");
+  }
+
+  auto browse = [](const string &device, bool cancel) {
+    const auto sources = locations(App::PS2BBL, "mc0:/", true, true);
+    size_t index = 0;
+    while (!starts(sources.at(index), device + ":")) ++index;
+    framesWaited = 0;
+    cancelWait = cancel;
+    views.clear();
+    presses.assign(5, Down);
+    presses.push_back(OK);
+    presses.insert(presses.end(), index, Down);
+    presses.insert(presses.end(), {OK, Down, OK});
+    if (!cancel) presses.push_back(Back);
+    presses.push_back(Back);
+    leaveTarget(App::PS2BBL);
+    UI({"mc0:/", true, true}).run();
+    assert(presses.empty() && driverLoads.back() == device);
+    assert(framesWaited == (cancel ? 12 : 24));
+    assert(loadingViews.back().title == "Waiting for device...");
+    assert(loadingViews.back().subtitle.empty() && loadingViews.back().hints.circle == "Back");
+    for (const auto &view : views) assert(view.page != Page::Notice);
+  };
+  for (auto device : {"usb0", "usb1", "mx4sio", "ata0", "ata1", "hdd0", "hdd1"})
+    browse(device, false);
+  browse("usb0", true);
+  readyAfter = 0;
+  cancelWait = false;
+  framesWaited = 0;
+}
+
+void deviceErrors() {
+  disk.clear();
+  int before = writes;
+  auto check = [](App target, const string &device, const string &expected, bool browse = false) {
+    unavailable = device;
+    views.clear();
+    openTarget(target);
+    if (browse) {
+      presses.pop_back();
+      presses.insert(presses.end(), {Down, OK});
+    }
+    const auto dialog = presses.size();
+    if (browse) presses.push_back(Back);
+    leaveTarget(target);
+    UI({target == App::Settings ? device + "/" : "mc0:/", true, true}).run();
+    assert(presses.empty() && views.at(dialog).title == "Failed to load:");
+    assert(views.at(dialog).page == Page::Notice && views.at(dialog).subtitle == expected);
+    SceneHistory history;
+    history.enter(views.at(dialog - 1));
+    assert(!history.enter(views.at(dialog)) && !history.enter(views.at(dialog + 1)));
+    unavailable.clear();
+  };
+  check(App::HOSD, "hdd0:", "APA-formatted HDD");
+  assert(framesWaited == 180);
+  check(App::FreeHD, "hdd0:", "APA-formatted HDD");
+  check(App::GSM, "mc0:", "Memory Card 1");
+  check(App::PS2BBL, "mc0:", "Memory Card 1", true);
+  check(App::Settings, "mc1:", "Memory Card 2");
+  check(App::Settings, "mmce0:", "MMCE in slot 1");
+  check(App::Settings, "mmce1:", "MMCE in slot 2");
+  check(App::Settings, "mass:", "USB Mass Storage 1");
+  check(App::Settings, "usb1:", "USB Mass Storage 2");
+  check(App::Settings, "mx4sio:", "MX4SIO");
+  check(App::Settings, "ata1:", "exFAT-formatted HDD 2");
+  check(App::Settings, "xfrom:", "XFROM (PSX ONLY!)");
+  assert(disk.empty() && writes == before);
+
+  const auto file = locations(App::HOSD, "mc0:/", true, true).front();
+  disk[file] = string("bad\0data", 8);
+  check(App::HOSD, "", file);
+
+  // Choosing an absent HDD for a launch key returns to the device picker.
+  unavailable = "hdd0:";
+  disk[locations(App::FreeMC, "mc0:/", true, true).front()] = "# empty\n";
+  views.clear();
+  openTarget(App::FreeMC);
+  presses.insert(presses.end(), {Up, Up, OK, OK, OK, OK, Up, OK});
+  const auto warning = presses.size();
+  presses.insert(presses.end(), {Back, Back, Back, Back});
+  leaveTarget(App::FreeMC);
+  UI({"mc0:/", true, true}).run();
+  unavailable.clear();
+  assert(presses.empty() && views.at(warning).page == Page::Notice);
+  assert(views.at(warning).subtitle == "APA-formatted HDD");
+  assert(views.at(warning + 1).page == Page::Browser);
+  assert(writes == before);
+  disk.clear();
 }
 
 void deviceChoices() {
@@ -946,9 +1079,9 @@ void deviceChoices() {
 
   cards[1] = false;
   views.clear();
-  presses = {Down, OK, Back, Back, OK};
+  presses = {Down, OK, Back, OK};
   UI({"usb0:/", false, false}).run();
-  assert(presses.empty() && views[2].scene == Scene::Dialog);
+  assert(presses.empty() && views[2].page == Page::Notice && views[2].subtitle == "No devices");
   cards[0] = cards[1] = true;
 }
 
@@ -1105,7 +1238,7 @@ void mainLanguage() {
   views.clear();
   const string file = "mc0:/r3configurator.cnf";
   disk[file] = "default_language=en\n";
-  presses = {L1, R1, Square, Down, Down, Down, Right, Start, Back, Back, OK};
+  presses = {L1, R1, Square, Down, Down, Right, Start, Back, Back, OK};
   UI({"mc0:/", true, true}).run();
   assert(presses.empty());
   for (int i = 0; i < 3; ++i)
@@ -1119,9 +1252,9 @@ void overlays() {
   disk.clear();
   views.clear();
   disk["mc0:/r3configurator.cnf"] = "default_language=en\nkeyboard_layout=qwerty\nshow_egsm=1\n";
-  presses = {Square, Down, Down, Down, Down, OK, Start, Back, Back, OK};
+  presses = {Square, Down, Down, Down, OK, Start, Back, Back, OK};
   UI({"mc0:/", true, true}).run();
-  assert(presses.empty() && views[0].rows.size() == 7 && views[6].rows[4].value == "DVORAK");
+  assert(presses.empty() && views[0].rows.size() == 7 && views[5].rows[3].value == "DVORAK");
   assert(Config::parse(disk["mc0:/r3configurator.cnf"]).get("keyboard_layout") == "dvorak");
 
   for (auto app : {App::OSD, App::HOSD}) {
@@ -1365,7 +1498,8 @@ void controller() {
     UI({"mc0:/", true, true}).run();
     assert(presses.empty() && disk.size() == 1);
     assert(disk.count(locations(target, "mc0:/", true, true).front()));
-    assert(screens[saved] == "Saved");
+    assert(views[saved - 1].scene == Scene::Editor);
+    assert(views[saved].page == Page::Notice && screens[saved] == "Saved");
     assert(views[saved].subtitle == locations(target, "mc0:/", true, true).front());
     SceneHistory history;
     history.enter(views[saved - 1]);
@@ -1411,6 +1545,8 @@ int main() {
   r3::workingDirectoryAliases();
   r3::xfromLaunchPaths();
   r3::videoSettings();
+  r3::deviceLoading();
+  r3::deviceErrors();
   r3::deviceChoices();
   r3::launchLists();
   r3::navigation();

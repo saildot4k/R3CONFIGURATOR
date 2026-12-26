@@ -39,15 +39,16 @@ string writeVerified(const Document &doc, const string &data) {
 }
 } // namespace
 
-bool Document::open(App app, const string &file) {
+Read Document::open(App app, const string &file) {
   string data;
   auto result = readFile(file, data);
-  if (result == Read::Error || data.find('\0') != string::npos || tooLarge(data)) return false;
+  if (result != Read::Ok && result != Read::Missing) return result;
+  if (data.find('\0') != string::npos || tooLarge(data)) return Read::Error;
   path = file;
   exists = result == Read::Ok;
   original = std::move(data);
   config = exists ? Config::parse(original, app) : Config::defaults(app);
-  return true;
+  return Read::Ok;
 }
 
 bool Document::changed() const { return !exists || config.serialize() != original; }

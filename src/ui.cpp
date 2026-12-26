@@ -135,6 +135,12 @@ void UI::alert(const string &title, const string &message, Page page) {
   dialog(title, message, {label("confirm"), {}, {}, {}, label("back")}, page);
 }
 
+void UI::notice(const string &title, const string &message) {
+  View view{title, message, {}, {}, Scene::Dialog, background(app)};
+  view.page = Page::Notice;
+  showNotice(view, 2000);
+}
+
 void UI::selectConfig() {
   const App target = app;
   int source = 0;
@@ -150,7 +156,7 @@ void UI::selectConfig() {
       files.push_back(file);
       devices.emplace_back(deviceLabel(file));
     }
-    if (files.empty()) return alert(t("main.which_device"), t("path_picker.no_devices"));
+    if (files.empty()) return notice(t("main.which_device"), t("path_picker.no_devices"));
     bool single = files.size() == 1;
     if (single) source = 0;
     else {
@@ -204,7 +210,7 @@ void UI::run() {
   const string settingsFile = locations(App::Settings, platform.cwd, platform.psx, platform.hdd).front();
   {
     Document startup;
-    if (startup.open(App::Settings, settingsFile)) apply(startup.config);
+    if (startup.open(App::Settings, settingsFile) == Read::Ok) apply(startup.config);
     else apply(Config::defaults(App::Settings));
   }
   int sel = 0;

@@ -35,6 +35,7 @@ private:
   bool confirm(View &view, int selection);
   bool confirm(const string &title, const string &message = {});
   void alert(const string &title, const string &message = {}, Page page = Page::Default);
+  void notice(const string &title, const string &message);
   void selectConfig();
 
   Input input(const string &title, string value = {}, int limit = 255, InputMode mode = InputMode::Normal);
@@ -63,6 +64,8 @@ private:
   void arguments(Values &args, const string &path, bool modified);
 
   string deviceLabel(const string &path) const;
+  bool prepareDevice(const string &path, bool browsing);
+  void loadFailed(Read result, const string &path);
   string pathLabel(const string &path, const Values &args = {}) const;
   string pathHelp(const string &path) const;
   Input browse(const string &extension, const string &root = {});

@@ -557,7 +557,16 @@ void draw(const View &view, int selection, float amount = 1, SceneMotion effect 
   if (motion.outgoing) {
     for (const auto &primitive : face.items) render(primitive);
   } else if (view.scene == Scene::Keyboard) keyboard(view, selection);
-  else if (view.scene == Scene::Dialog) {
+  else if (view.scene == Scene::Loading) {
+    auto centered = [](const string &s, int y, unsigned color, float scale) {
+      text(320 - std::min(560.f, width(s) * scale) / 2, y, s, color, 560, false, scale);
+    };
+    if (view.subtitle.empty()) centered(view.title, 207, 0xffffff, 1);
+    else {
+      centered(view.title, 197, 0xffffff, 1.1f);
+      centered(view.subtitle, 229, muted, .85f);
+    }
+  } else if (view.scene == Scene::Dialog) {
     int w = std::clamp(int(std::max(width(view.title), width(view.subtitle))) + 32, 220, 560);
     int h = view.subtitle.empty() ? 54 : 76;
     box(320 - w/2, 224 - h/2, w, h, 0x282830);
@@ -639,13 +648,17 @@ bool prepareScreen(const Config &settings) {
     gsKit_clear(gs, GS_SETREG_RGBA(0, 0, 0, 128));
     flip();
   }
-  const u64 blackStart = GetTimerSystemTime();
   upload(logos[7], textures::title);
   if (startup) {
     GSTEXTURE loading = {};
     upload(loading, textures::loading);
-    if (mode != nativeMode) holdScreen(blackStart, videoDelayMs(settings.get("video_mode_delay")));
     showRetroGemGameID(gs);
+    // Show the Game ID for one frame, then finish the sync delay on black.
+    const u64 syncStart = GetTimerSystemTime();
+    gsKit_clear(gs, GS_SETREG_RGBA(0, 0, 0, 128));
+    flip();
+    constexpr int startupSyncMs = 1800;
+    holdScreen(syncStart, startupSyncMs);
     drawSplash(logos[7], loading);
   }
   return true;
@@ -702,8 +715,17 @@ void shutdownDisplay() {
   gs = nullptr;
 }
 
-void loading(const string &message) {
-  draw({"R3CONFIGURATOR", message, {}}, 0, 1, {}, false);
+void loading(const View &view) {
+  draw(view, 0, 1, {}, false);
+}
+
+bool waitDeviceFrames(int count, bool allowBack) {
+  const auto masks = buttonMasks();
+  for (int i = 0; i < count; ++i) {
+    gsKit_vsync_wait();
+    if (pad.poll(pad_buttons(0, swapButtons), masks) == Back && allowBack) return false;
+  }
+  return true;
 }
 
 void showNotice(const View &view, int milliseconds) {

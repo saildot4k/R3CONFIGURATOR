@@ -138,7 +138,8 @@ static int load_module(ModuleListEntry *mod) {
   if (iopret < 0 || iopret == 1)
     ret = -2;
 
-  // Delay to prevent ps2hdd module from hanging
+  // Both hddN and ataN use this stack. Give ata_bd one second to settle
+  // before ps2hdd starts, or ps2hdd can hang.
   if ((mod->type & Device_HDD) && !strcmp(mod->name, "ata_bd"))
     sleep(1);
   return ret;
@@ -201,6 +202,12 @@ int device_init(void) {
   servicesReady = true;
 
   return r;
+}
+
+int device_prepare_mc1(void) {
+  // MX4SIO keeps slot 2 reserved even though the basic MC modules are loaded.
+  if (loadedDevices & Device_MX4SIO) return device_init();
+  return servicesReady ? 0 : -1;
 }
 
 // Supported device type names for loadModules (not arbitrary IRX names).

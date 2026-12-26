@@ -24,20 +24,31 @@ bool directory(const string &path) {
   return true;
 }
 
-string massRoot(string device) {
+string findMassRoot(string device) {
   if (starts(device, "mass")) device.replace(0, 4, "usb");
   string type = starts(device, "mx4sio") ? device : device.substr(0, 3);
   int index = device.size() == 4 ? device[3] - '0' : 0;
-  device_init_load_modules(type == "ata" ? "hdd" : type.c_str());
+  int found = 0;
+  for (int i = 0; i < 10; ++i) {
+    string root = "mass" + to_string(i) + ":/";
+    if (!directory(root)) continue;
+    const char *driver = devices_get_bdm_driver(root.c_str());
+    if (!driver || string(driver) == "mass") driver = "usb";
+    if (type == driver && found++ == index) return root.substr(0, root.size() - 1);
+  }
+  return {};
+}
+
+const char *driverFor(const string &device) {
+  if (starts(device, "ata") || starts(device, "hdd")) return "hdd";
+  return device == "mx4sio" ? "mx4sio" : "usb";
+}
+
+string massRoot(const string &device) {
+  device_init_load_modules(driverFor(device));
   for (int attempt = 0; attempt < 20; ++attempt) {
-    int found = 0;
-    for (int i = 0; i < 10; ++i) {
-      string root = "mass" + to_string(i) + ":/";
-      if (!directory(root)) continue;
-      const char *driver = devices_get_bdm_driver(root.c_str());
-      if (!driver || string(driver) == "mass") driver = "usb";
-      if (type == driver && found++ == index) return root.substr(0, root.size() - 1);
-    }
+    auto root = findMassRoot(device);
+    if (!root.empty()) return root;
     usleep(100000);
   }
   return {};
@@ -48,9 +59,11 @@ string massRoot(string device) {
 struct Access {
   string path;
   bool mounted = false;
+  Read error = Read::Error;
   explicit Access(const string &logical) {
     auto colon = logical.find(':');
     if (colon == string::npos || logical.size() >= 255) return;
+    error = Read::Unavailable;
     string device = logical.substr(0, colon), tail = logical.substr(colon + 1);
     if (starts(device, "usb") || starts(device, "mass") || starts(device, "ata") || device == "mx4sio") {
       auto root = massRoot(device);
@@ -62,19 +75,34 @@ struct Access {
         return;
       }
       auto split = tail.find_first_of(":/");
-      if (!split || split == string::npos) return;
+      if (!split || split == string::npos) {
+        error = Read::Error;
+        return;
+      }
       string partition = device + ":" + tail.substr(0, split);
-      if (fileXioMount("pfs0:", partition.c_str(), FIO_MT_RDWR) < 0) return;
+      if (fileXioMount("pfs0:", partition.c_str(), FIO_MT_RDWR) < 0) {
+        if (directory(device + ":")) error = Read::Error;
+        return;
+      }
       mounted = true;
       auto rest = tail.substr(split);
       if (starts(rest, ":pfs:")) rest.erase(0, 5);
       path = "pfs0:" + string(starts(rest, "/") ? "" : "/") + rest;
     } else {
+      if (device == "mc1" && device_prepare_mc1() < 0) return;
       if (starts(device, "mmce") && device_init_load_modules("mmce") < 0) return;
       path = logical;
       normalizeXfrom(path);
       if (starts(path, "xfrom:") && device_init_load_modules("xfrom") < 0) path.clear();
     }
+  }
+  // Probe the resolved volume only on failure. A readable root means
+  // the error belongs to the specific file or folder.
+  Read readError() const {
+    if (path.empty()) return error;
+    string root = path.substr(0, path.find(':') + 1);
+    if (!starts(root, "hdd")) root += '/';
+    return directory(root) ? Read::Error : Read::Unavailable;
   }
   ~Access() { if (mounted) fileXioUmount("pfs0:"); }
 };
@@ -146,7 +174,17 @@ Read probeElf(const string &path) {
 }
 } // namespace
 
+bool deviceReady(const string &device) {
+  // Probe the selected unit. exFAT can be ready even if APA initialization failed.
+  return starts(device, "hdd") ? directory(device + ":") : !findMassRoot(device).empty();
+}
+
+void loadDrivers(const string &device) {
+  device_init_load_modules(driverFor(device));
+}
+
 bool cardPresent(int slot) {
+  if (slot == 1 && device_prepare_mc1() < 0) return false;
   int type = 0, space = 0, formatted = 0, status = 0;
   // A newly inserted card can report a change before the first successful query.
   for (int attempt = 0; attempt < 2; ++attempt) {
@@ -157,21 +195,21 @@ bool cardPresent(int slot) {
   return status >= -1 && type == MC_TYPE_PS2 && formatted;
 }
 
-bool list(const string &path, vector<File> &files) {
+Read list(const string &path, vector<File> &files) {
   Access access(path);
   files.clear();
-  if (access.path.empty() || !enumerate(access.path, files)) return false;
+  if (access.path.empty() || !enumerate(access.path, files)) return access.readError();
   std::sort(files.begin(), files.end(), [](const File &a, const File &b) {
     return a.dir != b.dir ? a.dir : a.name < b.name;
   });
-  return true;
+  return Read::Ok;
 }
 
 Read readFile(const string &path, string &data, int limit) {
   Access access(path);
-  if (access.path.empty()) return Read::Error;
+  if (access.path.empty()) return access.readError();
   int fd = fileXioOpen(access.path.c_str(), FIO_O_RDONLY, 0);
-  if (fd < 0) return missing(access.path) ? Read::Missing : Read::Error;
+  if (fd < 0) return missing(access.path) ? Read::Missing : access.readError();
   int length = fileXioLseek(fd, 0, SEEK_END);
   bool ok = length >= 0 && length <= limit && fileXioLseek(fd, 0, SEEK_SET) == 0;
   if (ok) data.resize(length);
@@ -180,7 +218,7 @@ Read readFile(const string &path, string &data, int limit) {
     if (n <= 0) ok = false;
     else i += n;
   }
-  return fileXioClose(fd) >= 0 && ok ? Read::Ok : Read::Error;
+  return fileXioClose(fd) >= 0 && ok ? Read::Ok : access.readError();
 }
 
 Write writeFile(const string &path, const string &data, bool create) {

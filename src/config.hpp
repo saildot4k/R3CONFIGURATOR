@@ -17,9 +17,6 @@ inline void normalizeXfrom(string &path) {
 }
 bool truth(const string &s);
 string titleId(const string &input);
-constexpr int defaultVideoDelayMs = 1200;
-constexpr int maxVideoDelayMs = 10000;
-int videoDelayMs(const string &value);
 
 enum class App { FreeMC, FreeHD, OSD, HOSD, MBR, PS2BBL, PSX, Settings, GSM };
 // The launcher and the visibility settings share this order and these keys.

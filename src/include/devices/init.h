@@ -16,6 +16,7 @@
 // Returns 0 on success.
 int device_init(void);
 void device_deinit(void);
+int device_prepare_mc1(void);
 
 // Load IOP modules by supported device type name.
 // Supported device types:

@@ -25,11 +25,6 @@ bool truth(const string &s) {
   return v == "1" || v == "true" || v == "yes" || v == "on";
 }
 
-int videoDelayMs(const string &value) {
-  if (value.empty() || value.find_first_not_of("0123456789") != string::npos) return defaultVideoDelayMs;
-  return std::min<unsigned long>(std::strtoul(value.c_str(), nullptr, 10), maxVideoDelayMs);
-}
-
 string titleId(const string &input) {
   string letters, digits;
   for (unsigned char c : input) {
@@ -338,6 +333,18 @@ string Config::organized() const {
   bool preamble = true;
   for (size_t i = 0; i < lines.size(); ++i) {
     const auto &line = lines[i];
+    // Retire the old startup delay only on a settings save. Preserve user comments.
+    if (target == App::Settings && !line.hashes && line.key == "video_mode_delay") {
+      size_t end = i;
+      if (end > first && lines[end - 1].raw ==
+          "# Startup delay in milliseconds for non-native video modes (0-10000, 0 disables)") {
+        --end;
+        if (end > first && lines[end - 1].raw.empty()) --end;
+      }
+      while (first < end) append(first++);
+      first = i + 1;
+      continue;
+    }
     if (line.key.empty()) {
       if (std::find(std::begin(headings), std::end(headings), line.raw) == std::end(headings)) continue;
       // Consume only the separator we generate immediately before a header.

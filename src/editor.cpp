@@ -11,7 +11,6 @@ bool isTimer(const Field &field) {
 }
 
 int numberValue(const Field &field, const string &value) {
-  if (field.key == "video_mode_delay") return videoDelayMs(value);
   return std::clamp<long long>(std::atoll(value.c_str()), field.min, field.max);
 }
 
@@ -79,7 +78,6 @@ Input UI::digits(const Field &field, const string &value, View &view, int sel) {
       if (pos >= places - 3) ++row.digit;
       row.value += " " + t(v[0] == 1000 ? "common.second" : "common.seconds");
     }
-    if (field.key == "video_mode_delay") row.value += " ms";
     char hex[64];
     if (color) {
       std::snprintf(hex, sizeof(hex), rgb ? "%02X%02X%02X" : "0x%02X,0x%02X,0x%02X,0x%02X",
@@ -196,7 +194,6 @@ Row UI::fieldRow(const Field &field, const string &prefix, bool menuLayout) cons
           t(name + ".enumDescMap." + value, t(name + ".desc", field.key))};
 
   if (field.kind == Toggle) row.value = t(truth(value) ? "common.on" : "common.off");
-  else if (field.key == "video_mode_delay") row.value = to_string(videoDelayMs(value)) + " ms";
   else if (field.kind == Path && !value.empty()) row.value = pathLabel(value);
   else if (isTimer(field)) {
     double seconds = numberValue(field, value) / 1000.;
@@ -357,8 +354,9 @@ void UI::categories() {
 }
 
 void UI::edit(const string &file) {
-  loading(file);
-  if (!doc.open(app, file)) return alert(t("main.failed_to_load"), file);
+  if (!prepareDevice(file, false)) return;
+  auto result = doc.open(app, file);
+  if (result != Read::Ok) return loadFailed(result, file);
   Config previous = settings;
   while (true) {
     categories();
@@ -375,9 +373,7 @@ void UI::edit(const string &file) {
     if (!error.empty()) alert(t("editor.save_failed"), error, Page::SaveDialog);
     else {
       if (app == App::Settings) previous = doc.config;
-      View notice{t("editor.saved"), file, {}, {}, Scene::Dialog, background(app)};
-      notice.page = Page::SaveDialog;
-      showNotice(notice, 2000);
+      notice(t("editor.saved"), file);
       if (!save) break;
     }
   }

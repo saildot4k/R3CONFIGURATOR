@@ -3,7 +3,7 @@
 #include <algorithm>
 
 namespace r3 {
-enum class Read { Ok, Missing, Error };
+enum class Read { Ok, Missing, Unavailable, Error };
 struct File { string name; bool dir; };
 struct Platform { string cwd; bool psx, hdd; };
 
@@ -48,7 +48,9 @@ inline string launchDirectory(const string &elf, Read (*probe)(const string &)) 
 
 Platform startup(const string &elf);
 bool cardPresent(int slot);
-bool list(const string &path, vector<File> &files);
+bool deviceReady(const string &device);
+void loadDrivers(const string &device);
+Read list(const string &path, vector<File> &files);
 Read readFile(const string &path, string &data, int limit = 128 * 1024);
 enum class Write { Unopened, Incomplete, Complete };
 Write writeFile(const string &path, const string &data, bool create);
@@ -58,19 +60,19 @@ struct Document {
   string path, original;
   bool exists = false;
   Config config;
-  bool open(App app, const string &file);
+  Read open(App app, const string &file);
   bool changed() const;
   string save();
 };
 
 enum Key { None, Up, Down, Left, Right, OK, Back, Square, Triangle, Start, Select, L1, R1, L2, R2, L3, R3 };
-enum class Scene { List, Main, Editor, Keyboard, Dialog, Credits, Exit };
+enum class Scene { List, Main, Editor, Keyboard, Dialog, Credits, Exit, Loading };
 // Several pages share both a layout and a translated heading.
 enum class Page {
   Default, Main, ConfigDevice, ConfigFile, Categories, Fields,
   LaunchKeys, MenuEntries, InsertEntry, MenuEntry, SlotOptions,
   Paths, PathPicker, Arguments, ArgumentPicker, Browser,
-  GameTitles, VideoMode, Compatibility, SaveDialog
+  GameTitles, VideoMode, Compatibility, SaveDialog, Notice
 };
 struct Hints {
   string cross = {}, square = {}, start = {}, triangle = {}, circle = {};
@@ -125,6 +127,7 @@ void configure(const Config &settings, const string &cwd);
 void shutdownDisplay();
 Key waitKey(const View &view, int selection);
 void showNotice(const View &view, int milliseconds);
-void loading(const string &message);
+void loading(const View &view);
+bool waitDeviceFrames(int frames, bool allowBack);
 string languageData(const string &code);
 } // namespace r3

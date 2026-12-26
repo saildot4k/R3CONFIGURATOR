@@ -4,9 +4,6 @@
 # Video mode: auto | ntsc | pal | 480p
 video_mode = auto
 
-# Startup delay in milliseconds for non-native video modes (0-10000, 0 disables)
-video_mode_delay = 1200
-
 # Swap confirm/cancel buttons: 0/1 (or false/true)
 swap_buttons = 0
 

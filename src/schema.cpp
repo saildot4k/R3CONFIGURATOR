@@ -55,7 +55,6 @@ vector<Fields> schema(App app) {
   if (app == App::Settings) {
     Fields fields = {
       {"video_mode", Choice, "auto", {"auto", "ntsc", "pal", "480p"}},
-      {"video_mode_delay", Number, std::to_string(defaultVideoDelayMs), {}, 0, maxVideoDelayMs, 100},
       {"swap_buttons", Toggle, "0"},
       {"default_language", Choice, "en", languages},
       {"keyboard_layout", Choice, "qwerty", keyboardLayouts},

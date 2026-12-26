@@ -10,11 +10,8 @@ Launch `r3configurator.elf` from your preferred loader. The executable contains 
 
 R3Configurator reads `r3configurator.cnf` next to the ELF.
 
-Edits stay in RAM until you save. Saving writes directly to the selected file and verifies its contents. If a write stops partway through, R3Configurator tries to restore the previous contents from RAM. A power loss during saving can leave an incomplete file.
-
 Hold **SELECT** from launch until the splash appears to expose PSX and HDD choices regardless of ROM detection. The `show_*` settings still apply.
 
-Choose an application, then a device and file if prompted. Empty memory card slots are hidden. When only one device is available, the editor skips the device list. If the file is missing, R3Configurator opens defaults in memory. **START** saves to the selected location and creates the directory if needed. The **Saved** message closes automatically after two seconds. Backing out with unsaved changes offers Save, Discard and Cancel.
 
 | Application | Files and locations |
 | --- | --- |

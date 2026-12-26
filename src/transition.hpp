@@ -13,9 +13,10 @@ public:
   bool enter(const View &view) {
     // Overlays keep the underlying page active for their entire lifetime.
     if (view.hasPopup() || view.scene == Scene::Exit) return false;
-    // Save dialogs cut both ways. Remember the destination so the next
-    // ordinary navigation still animates, even after saving from a submenu.
-    const bool save = page == Page::SaveDialog || view.page == Page::SaveDialog;
+    // Cut into and out of notices and save dialogs. Remember the destination
+    // so the next ordinary navigation still animates.
+    auto cut = [](Page p) { return p == Page::SaveDialog || p == Page::Notice; };
+    const bool skip = cut(page) || cut(view.page);
     // Each browser directory and standalone prompt has its own heading.
     const bool useTitle = view.page == Page::Browser || view.page == Page::Default;
     const bool changed = first ? view.scene != Scene::Main :
@@ -24,7 +25,7 @@ public:
     scene = view.scene;
     if (useTitle) title = view.title;
     first = false;
-    return changed && !save;
+    return changed && !skip;
   }
 };
 

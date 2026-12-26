@@ -13,14 +13,47 @@ string UI::deviceLabel(const string &path) const {
   string device = path.substr(0, path.find(':'));
   if (device == "mc0" || device == "mc1") return t(device == "mc0" ? "devices.memory_card_1" : "devices.memory_card_2");
   if (device == "mmce0" || device == "mmce1") return t("devices.mmce_" + device.substr(4));
-  if (device == "mass" || device == "usb0") return t("devices.usb_storage_0");
+  if (device == "mass" || device == "mass0" || device == "usb" || device == "usb0") return t("devices.usb_storage_0");
   if (device == "mass1" || device == "usb1") return t("devices.usb_storage_1");
+  if ((starts(device, "usb") || starts(device, "mass")) && device.back() >= '2' && device.back() <= '9')
+    return "USB " + std::to_string(device.back() - '0' + 1);
   if (device == "mx4sio") return t("devices.mx4sio_sd");
   if (device == "xfrom") return t("devices.xfrom");
   if (starts(device, "ata")) return t("devices.exfat_hdd_mbr_" + device.substr(3));
   if (starts(device, "hdd")) return t(bbl(app) ? "devices.hdd_mbr_" + device.substr(3) :
                                         device == "hdd1" ? "devices.hdd_1" : "devices.hdd");
   return device;
+}
+
+void UI::loadFailed(Read result, const string &path) {
+  notice(t("main.failed_to_load"), result == Read::Unavailable ? deviceLabel(path) : path);
+}
+
+bool UI::prepareDevice(const string &path, bool browsing) {
+  const string device = path.substr(0, path.find(':'));
+  const bool disk = starts(device, "hdd") || starts(device, "ata");
+  if (!disk && !(browsing && (starts(device, "usb") || starts(device, "mass") || device == "mx4sio")))
+    return true;
+  if (deviceReady(device)) return true;
+
+  // Present a complete frame before the synchronous IOP module load.
+  View view{"", "", {}, {}, Scene::Loading, background(app)};
+  if (browsing) {
+    view.title = t("path_picker.waiting_for_device_drivers");
+    view.hints.circle = label("back");
+  } else {
+    view.title = t("main.init_hdd_title");
+    view.subtitle = path.find(":__sysconf:") != string::npos ? t("main.init_hdd_sub") : deviceLabel(path);
+  }
+  loading(view);
+  loadDrivers(device);
+  constexpr int probeFrames = 12, timeoutFrames = 180;
+  for (int elapsed = 0; elapsed < timeoutFrames; elapsed += probeFrames) {
+    if (!waitDeviceFrames(probeFrames, browsing)) return false;
+    if (deviceReady(device)) return true;
+  }
+  loadFailed(Read::Unavailable, path);
+  return false;
 }
 
 // Resolve labels only when drawing. The editor and file writer keep the original token.
@@ -87,9 +120,13 @@ Input UI::browse(const string &extension, const string &root) {
     if (dir.empty()) {
       for (const auto &device : roots) files.push_back({device, true});
     } else {
-      loading(dir);
-      if (!list(dir, files)) {
-        alert(t("main.failed_to_load"), dir);
+      if ((partitions || dir.find('/') == dir.size() - 1) && !prepareDevice(dir, true)) {
+        stack.pop_back();
+        continue;
+      }
+      auto result = list(dir, files);
+      if (result != Read::Ok) {
+        loadFailed(result, dir);
         stack.pop_back();
         continue;
       }
