@@ -74,7 +74,7 @@ Previous `strings.lua` overrides need conversion to `strings.lang`. No scripts a
 
 Use a PS2DEV environment containing the EE C++ compiler, PS2SDK, gsKit, libpng, zlib, bin2c and ps2-packer. The host needs CMake 3.18 or newer and Python 3 with FontTools (`python3 -m pip install fonttools`). The [build workflow](.github/workflows/build.yml) uses the PS2 homebrew container. The MMCE module is bundled under `modules/`.
 
-CMake fetches FreeType 2.14.1 on first configure and builds the TrueType driver, SFNT support and grayscale renderer. For an offline build, pass `-DFETCHCONTENT_SOURCE_DIR_FREETYPE=/absolute/path/to/freetype-2.14.1` pointing to the unpacked source. The build subsets the bundled TTF into the build directory and preserves the original font. External `font.ttf` overrides should be static TrueType fonts with Unicode mapping and scalable outlines.
+CMake fetches FreeType 2.15.0 on first configure and builds the TrueType driver, SFNT support and grayscale renderer. For an offline build, pass `-DFETCHCONTENT_SOURCE_DIR_FREETYPE=/absolute/path/to/freetype-2.15.0` pointing to the unpacked source. The build embeds a subset of DejaVu Sans and preserves the original font. External `font.ttf` overrides should be static TrueType fonts with Unicode mapping and scalable outlines.
 
 ```sh
 cmake -S . -B build
@@ -123,4 +123,4 @@ See [OSDMenu](https://github.com/pcm720/OSDMenu) and [PS2BBL Extended](https://g
 
 Distributed under [GPL-3.0](LICENSE). See the [font license](res/font/LICENSE) for the bundled typeface.
 
-Portions of this software are copyright © 2025 The FreeType Project (https://freetype.org). All rights reserved.
+Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
