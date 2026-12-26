@@ -108,17 +108,27 @@ int UI::popup(View &view, int selection, Key anchor, Rows choices) {
   }
 }
 
-Key UI::dialog(const string &title, const string &message, Hints hints, Page page) {
-  View view{title, message, {}, hints, Scene::Dialog, background(app)};
-  view.page = page;
+static Key waitForDialog(const View &view, int selection) {
   while (true) {
-    Key key = waitKey(view, 0);
-    if (key == OK || key == Back || (key == Triangle && !hints.triangle.empty())) return key;
+    Key key = waitKey(view, selection);
+    if (key == OK || key == Back || (key == Triangle && !view.hints.triangle.empty())) return key;
   }
 }
 
+Key UI::dialog(const string &title, const string &message, Hints hints, Page page) {
+  View view{title, message, {}, hints, Scene::Dialog, background(app)};
+  view.page = page;
+  return waitForDialog(view, 0);
+}
+
+bool UI::confirm(View &view, int selection) {
+  view.hints = {t("hint.yes"), {}, {}, {}, t("hint.no")};
+  return waitForDialog(view, selection) == OK;
+}
+
 bool UI::confirm(const string &title, const string &message) {
-  return dialog(title, message, {t("hint.yes"), {}, {}, {}, t("hint.no")}) == OK;
+  View view{title, message, {}, {}, Scene::Dialog, background(app)};
+  return confirm(view, 0);
 }
 
 void UI::alert(const string &title, const string &message, Page page) {
@@ -214,12 +224,9 @@ void UI::run() {
     Key k = menu(Page::Main, main, sel);
     app = ids.empty() ? App::Settings : ids[sel];
     if (k == Back) {
-      View exit{main.title, main.subtitle, std::move(main.rows), {t("hint.yes"), {}, {}, {}, t("hint.no")},
-                Scene::Exit, background(app)};
-      exit.prompt = t("main.main_exit_prompt");
-      Key reply;
-      do { reply = waitKey(exit, sel); } while (reply != OK && reply != Back);
-      if (reply == OK) return;
+      main.scene = Scene::Exit;
+      main.prompt = t("main.main_exit_prompt");
+      if (confirm(main, sel)) return;
     } else if (k == Triangle) {
       View credits{main.title, main.subtitle, std::move(main.rows),
                    {{}, {}, {}, t("main.main_credits"), label("cancel")}, Scene::Credits, background(app)};

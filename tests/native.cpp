@@ -642,7 +642,12 @@ void interface() {
   assert(main.hints.cross == "Enter" && main.hints.square == "Settings" && main.hints.start.empty());
   assert(main.hints.triangle == "Credits" && main.hints.circle == "Exit");
   assert(views[1].scene == Scene::Credits && !views[1].credits.empty());
-  assert(views[3].scene == Scene::Exit && views[3].hints.cross == "Yes");
+  const auto &exit = views[3];
+  assert(exit.scene == Scene::Exit && exit.prompt == "Exit to browser?");
+  assert(exit.title == main.title && exit.subtitle == main.subtitle && exit.rows.size() == main.rows.size());
+  assert(exit.background == main.background);
+  assert(exit.hints.cross == "Yes" && exit.hints.circle == "No" && exit.hints.triangle.empty());
+  assert(views[4].scene == Scene::Main);
   SceneHistory history;
   for (int i = 0; i < 5; ++i) assert(!history.enter(views[i]));
   assert(history.enter(views[5]));
@@ -1010,6 +1015,23 @@ void resetPopups() {
   }
 }
 
+void exitControls() {
+  for (const auto &swap : Strings{"0", "1"}) {
+    disk.clear();
+    views.clear();
+    disk["mc0:/r3configurator.cnf"] = "swap_buttons=" + swap + "\n";
+    int before = writes;
+    presses = {Down, Back, Square, Start, Triangle, Back, Back, OK};
+    UI({"mc0:/", true, true}).run();
+    assert(presses.empty() && writes == before);
+    assert(views[2].scene == Scene::Exit && views[3].scene == Scene::Exit && views[4].scene == Scene::Exit);
+    assert(views[2].background == views[1].background && views[2].rows.size() == views[1].rows.size());
+    assert(views[5].scene == Scene::Exit && views[5].hints.triangle.empty());
+    assert(views[6].scene == Scene::Main && views[6].background == views[1].background);
+    assert(views[7].scene == Scene::Exit);
+  }
+}
+
 void mainLanguage() {
   disk.clear();
   views.clear();
@@ -1259,7 +1281,7 @@ void controller() {
   assert(presses.empty());
   assert(Config::parse(disk["mc0:/SYS-CONF/FREEMCB.CNF"]).get("LK_Auto_E1") == "mc?:/BOOT.ELF");
 
-  // Every target should open, save a fresh file and exit through the browser prompt.
+  // Every target should open, save a fresh file and confirm exit.
   const App order[] = {App::FreeMC, App::FreeHD, App::OSD, App::MBR, App::HOSD,
                        App::PS2BBL, App::PSX, App::GSM, App::Settings};
   for (int i = 0; i < 9; ++i) {
@@ -1322,6 +1344,7 @@ int main() {
   r3::launchLists();
   r3::navigation();
   r3::resetPopups();
+  r3::exitControls();
   r3::mainLanguage();
   r3::overlays();
   r3::discLaunchers();

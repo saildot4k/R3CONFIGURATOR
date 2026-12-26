@@ -59,6 +59,7 @@ IRX_DEFINE(ps2fs);
 // Used to keep track of loaded device modules and devices
 static uint32_t loadedModules = 0;
 static uint32_t loadedDevices = 0;
+static bool servicesReady = false;
 
 // ps2hdd and ps2fs init args
 static const char *get_ps2hdd_args(uint32_t *len);
@@ -163,21 +164,20 @@ static int init_modules(uint32_t device) {
   return 0;
 }
 
-// Load basic IOP modules (iomanX, fileXio, sio2man, mcman, mcserv, padman) and init device services.
-// Will reboot IOP and reinitialize device services on every call.
-// Returns 0 on success.
-int device_init(void) {
-  if (loadedDevices) {
-    // Deinit device services
-    mc_deinit();
+void device_deinit(void) {
+  if (servicesReady) {
     pad_deinit();
+    mc_deinit();
     fileXioExit();
+    servicesReady = false;
   }
-
-  // Reboot IOP
-  iop_reboot();
   loadedDevices = 0;
   loadedModules = 0;
+}
+
+int device_init(void) {
+  device_deinit();
+  iop_reboot();
 
   // Initialize basic modules
   int r = init_modules(Device_Basic);
@@ -192,8 +192,13 @@ int device_init(void) {
   }
 
   // Initialize device services
-  if (fileXioInit() < 0 || mc_init() < 0) return -1;
+  if (fileXioInit() < 0) return -1;
+  if (mc_init() < 0) {
+    fileXioExit();
+    return -1;
+  }
   pad_init(remoteReady);
+  servicesReady = true;
 
   return r;
 }

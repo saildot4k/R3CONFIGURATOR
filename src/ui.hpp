@@ -32,6 +32,7 @@ private:
   int pick(Page page, const string &title, Rows rows, const string &subtitle = {}, int selected = 0);
   int popup(View &view, int selection, Key anchor, Rows choices);
   Key dialog(const string &title, const string &message, Hints hints, Page page = Page::Default);
+  bool confirm(View &view, int selection);
   bool confirm(const string &title, const string &message = {});
   void alert(const string &title, const string &message = {}, Page page = Page::Default);
   void selectConfig();

@@ -108,6 +108,7 @@ struct View {
   }
 };
 void configure(const Config &settings, const string &cwd);
+void shutdownDisplay();
 Key waitKey(const View &view, int selection);
 void loading(const string &message);
 string languageData(const string &code);

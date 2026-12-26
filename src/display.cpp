@@ -733,6 +733,14 @@ void configure(const Config &settings, const string &cwd) {
   if (startup) holdScreen(splashStart, minimumSplashMs);
 }
 
+void shutdownDisplay() {
+  if (!gs) return;
+  face = {};
+  gsKit_vram_clear(gs);
+  gsKit_deinit_global(gs);
+  gs = nullptr;
+}
+
 void loading(const string &message) {
   draw({"R3CONFIGURATOR", message, {}}, 0, 1, {}, false);
 }

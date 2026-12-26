@@ -15,6 +15,7 @@
 // Will reboot IOP and reinitialize device services on every call.
 // Returns 0 on success.
 int device_init(void);
+void device_deinit(void);
 
 // Load IOP modules by supported device type name.
 // Supported device types:
