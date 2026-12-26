@@ -553,3 +553,6 @@ hint.no=Nein
 hint.left=Links
 hint.right=Rechts
 hint.load=Laden
+path_picker.path_too_long=Maximale Pfadlänge in Bytes
+menu_entries.limit=Das Menü unterstützt bis zu 200 aktive Einträge.
+editor.backup_left=Sicherung behalten

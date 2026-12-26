@@ -47,13 +47,23 @@ struct Line {
   string key, value;
   int hashes = 0;
   string raw = {};
+  string ending = {};
+  void update(const string &newValue, int newHashes = 0);
 };
 using Lines = vector<Line>;
+
+// The editable occurrence and any other assignments with the same identity.
+// Indices are valid until the section is committed back to the document.
+struct Source {
+  size_t line = string::npos;
+  vector<size_t> alternatives = {};
+};
 
 // A menu item, a boot button or an IRX slot owns all of its launch data.
 struct Value {
   string text;
   bool off = false;
+  Source source = {};
   bool operator==(const Value &v) const { return text == v.text && off == v.off; }
 };
 using Values = vector<Value>;
@@ -69,6 +79,12 @@ struct Entry {
   bool off = false;
   vector<Slot> slots;  // Per-path arguments for BBL
   Values args;         // Shared arguments for OSDMenu and MBR
+  Source nameSource = {};
+  bool nameOff = false;
+  bool missingPath(App app) const;
+  bool disabled(App app) const { return off || missingPath(app); }
+  void enableOnly(int slot);
+  void toggle(App app);
   bool operator==(const Entry &e) const {
     return index == e.index && name == e.name && off == e.off && slots == e.slots && args == e.args;
   }
@@ -83,9 +99,12 @@ struct Config {
   Lines lines;
   string newline = "\n";
   bool trailing = true;
-  static Config parse(const string &data);
+  bool bom = false;
+  App target = App::Settings;
+  static Config parse(const string &data, App app = App::Settings);
   static Config defaults(App app);
   string serialize() const;
+  string organized() const;
   string get(const string &key, const string &fallback = {}) const;
   void set(const string &key, const string &value, int hashes = 0);
   void erase(const string &key);

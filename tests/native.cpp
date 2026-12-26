@@ -15,6 +15,7 @@ static std::deque<Key> presses;
 static Strings screens;
 static vector<View> views;
 static string failWrite;
+static string failRecovery, failRemove;
 static int writes;
 static bool cards[] = {true, true};
 bool cardPresent(int slot) { return cards[slot]; }
@@ -24,18 +25,18 @@ Read readFile(const string &path, string &data, int limit) {
   data = disk[path];
   return int(data.size()) <= limit ? Read::Ok : Read::Error;
 }
-bool writeFile(const string &path, const string &data, bool create) {
+Write writeFile(const string &path, const string &data, bool create) {
   ++writes;
-  if (create && disk.count(path)) return false;
-  if (failWrite == path) {
-    disk[path] = "partial";
+  if (create && disk.count(path)) return Write::Unopened;
+  if (failWrite == path || failRecovery == path) {
+    disk[path] = data.substr(0, data.size() / 2);
     failWrite.clear();
-    return false;
+    return Write::Incomplete;
   }
   disk[path] = data;
-  return true;
+  return Write::Complete;
 }
-void removeBackup(const string &path) { disk.erase(path); }
+bool removeFile(const string &path) { return failRemove != path && disk.erase(path) != 0; }
 static Strings listed;
 bool list(const string &path, vector<File> &files) {
   listed.push_back(path);
@@ -262,7 +263,7 @@ void formats() {
   automatic.button = "auto";
   entries = cfg.entries(App::MBR, automatic);
   cfg.replace(App::MBR, automatic, entries);
-  assert(cfg.get("boot_auto_arg1") == "-dev9=NICHDD");
+  assert(cfg.get("boot_auto_arg1") == "-dev9=NIC");
   assert(cfg.get("boot_auto_arg2") == "-noflags");
   assert(cfg.get("boot_start") == "abc");
 
@@ -291,6 +292,213 @@ void formats() {
       assert(!lang.get(option + ".label").empty() && !lang.get(option + ".desc").empty());
     }
   }
+}
+
+void organizedFiles() {
+  // The bundled settings must already match the layout the editor writes.
+  std::ifstream file("r3configurator.cnf", std::ios::binary);
+  assert(file);
+  string settings(std::istreambuf_iterator<char>{file}, {});
+  assert(Config::parse(settings).organized() == settings);
+
+  auto check = [](App app, const string &input, const Strings &expected) {
+    auto cfg = Config::parse(input, app);
+    assert(cfg.serialize() == input);
+    auto saved = cfg.organized();
+    assert(Config::parse(saved, app).organized() == saved);
+    size_t pos = 0;
+    for (const auto &key : expected) {
+      pos = saved.find(key, pos);
+      if (pos == string::npos) std::fprintf(stderr, "Missing %s in:\n%s\n", key.c_str(), saved.c_str());
+      assert(pos != string::npos);
+      pos += key.size();
+    }
+  };
+  for (auto app : {App::PS2BBL, App::PSX}) {
+    check(app, "# user file\nARG_R1_E2=-mode=mmce\nLK_R1_E2=b\nLK_R1_E1=a\n"
+          "LK_AUTO_E10=last\nNAME_R1=Start\nLK_AUTO_E2=first\nload_irx_e2=test.irx\n"
+          "KEY_READ_WAIT_TIME=1500\n# Keep this note\nvideo_mode = PAL\nunknown=abc=123",
+          {"# user file", "# [Global]", "# Keep this note\nvideo_mode = PAL", "# [IRX modules]",
+           "load_irx_e2", "# [Auto boot]", "KEY_READ_WAIT_TIME", "LK_AUTO_E2", "LK_AUTO_E10",
+           "# [Launch keys]", "NAME_R1", "LK_R1_E1", "LK_R1_E2", "ARG_R1_E2", "# [Other]", "unknown=abc=123"});
+    auto cfg = Config::parse("video_mode=NTSC\n# VIDEO_MODE=AUTO\nVideo_Mode = PAL\n", app);
+    assert(cfg.get("VIDEO_MODE") == "PAL");
+    cfg.set("VIDEO_MODE", "480P");
+    assert(cfg.serialize() == "video_mode=NTSC\n# VIDEO_MODE=AUTO\nVideo_Mode = 480P\n");
+    cfg.erase("VIDEO_MODE");
+    assert(cfg.serialize() == "# VIDEO_MODE=AUTO\n");
+  }
+  for (auto app : {App::FreeMC, App::FreeHD})
+    check(app, "LK_R1_E1=game\nname_OSDSYS_ITEM_1=Start\nFastBoot=1\n"
+          "LK_Auto_E2=OSDSYS\npad_delay=200\nOSDSYS_video_mode=AUTO\n",
+          {"# [Global]", "OSDSYS_video_mode", "# [Disc and application launch modifiers]",
+           "FastBoot", "# [Auto boot]", "pad_delay", "LK_Auto", "# [Launch keys]", "LK_R1", "# [Menu entries]"});
+  for (auto app : {App::OSD, App::HOSD}) {
+    check(app, "name_OSDSYS_ITEM_10=X\r\npath1_OSDSYS_ITEM_10=dvd\r\npath2_OSDSYS_ITEM_1=b\r\narg_OSDSYS_ITEM_1=foo=bar\r\n"
+          "OSDSYS_menu_x=320\r\nname_OSDSYS_ITEM_1=Game\r\npath1_OSDSYS_ITEM_1=a\r\n"
+          "OSDSYS_video_mode=PAL\r\nOSDSYS_video_mode=NTSC\r\n",
+          {"# [Global]\r\n", "mode=PAL", "mode=NTSC", "# [Custom menu]", "# [Menu entries]",
+           "ITEM_1=Game", "path1_", "path2_", "arg_OSDSYS_ITEM_1=foo=bar", "ITEM_10=X"});
+    auto cfg = Config::parse("name_OSDSYS_ITEM_1=One\npath1_OSDSYS_ITEM_1=a\n"
+                             "# path1_OSDSYS_ITEM_1=alt\n# name_OSDSYS_ITEM_2=Two\npath1_OSDSYS_ITEM_2=b\n", app);
+    Section menu{Group::Menu};
+    auto e = cfg.entries(app, menu);
+    assert(e[0].slots.front().path.text == "a" && e[1].off);
+    e[0].name = "Renamed";
+    cfg.replace(app, menu, e);
+    auto saved = cfg.organized();
+    assert(saved.find("path1_OSDSYS_ITEM_1=a\n# path1_OSDSYS_ITEM_1=alt") != string::npos);
+    assert(saved.find("# name_OSDSYS_ITEM_2=Two\npath1_OSDSYS_ITEM_2=b") != string::npos);
+    e = cfg.entries(app, menu);
+    e[0].index = 3;
+    cfg.replace(app, menu, e);
+    assert(cfg.get("path1_OSDSYS_ITEM_3") == "a");
+    assert(cfg.serialize().find("# path1_OSDSYS_ITEM_3 = alt") != string::npos);
+    cfg = Config::parse("name_OSDSYS_ITEM_1=Game\n# path1_OSDSYS_ITEM_1=old\npath1_OSDSYS_ITEM_1=live\n", app);
+    for (bool off : {true, false}) {
+      e = cfg.entries(app, menu);
+      e[0].off = off;
+      cfg.replace(app, menu, e);
+      cfg = Config::parse(cfg.organized(), app);
+    }
+    assert(cfg.get("path1_OSDSYS_ITEM_1") == "live");
+    assert(cfg.serialize().find("# path1_OSDSYS_ITEM_1=old") != string::npos);
+  }
+  check(App::MBR, "boot_start_arg1=--opt\nboot_start=b\nboot_auto=$PSBBN\nboot_start=a\nprefer_bbn=1\n",
+        {"prefer_bbn", "# [Auto boot]", "boot_auto", "# [Launch keys]", "boot_start=b", "boot_start=a", "boot_start_arg1"});
+  check(App::Settings, "cross=ABABAB\nshow_ps2bbl=1\nscene_transition=cut\nvideo_mode=pal\n",
+        {"# [Global]", "# [App visibility]", "# [Scene transitions]", "# [Colors]"});
+  check(App::GSM, "SLUS_200.02=fp2:2\ndefault=fp1\n# SLUS_200.02=fp1\n",
+        {"# [Global]", "default=fp1", "# [Game titles]", "SLUS_200.02=fp2:2", "# SLUS_200.02=fp1"});
+  for (int i = 0; i <= int(App::GSM); ++i) {
+    auto app = App(i);
+    auto data = Config::defaults(app).organized();
+    assert(Config::parse(data, app).organized() == data);
+  }
+}
+
+void pathlessNames() {
+  for (App app : {App::OSD, App::HOSD, App::PS2BBL, App::PSX}) {
+    const bool loader = bbl(app);
+    for (const string &button : loader ? Strings{"AUTO", "R1"} : Strings{""}) {
+      Section section{loader ? Group::Launch : Group::Menu, button};
+      const string name = loader ? "NAME_" + button : "name_OSDSYS_ITEM_1";
+      const string first = loader ? "LK_" + button + "_E1" : "path1_OSDSYS_ITEM_1";
+      const string second = loader ? "LK_" + button + "_E2" : "path2_OSDSYS_ITEM_1";
+      const string arg = loader ? "ARG_" + button + "_E1" : "arg_OSDSYS_ITEM_1";
+      const string label = name + " = Games\n";
+      const string path = first + " = mc0:/A.ELF\n";
+      const string fallback = second + " = mc1:/B.ELF\n";
+      for (const auto &paths : Strings{"", first + " =  \t\n", "# " + path, "# " + path + second + "=\n",
+                                        arg + " = --test\n", "# " + path + "# " + fallback}) {
+        auto cfg = Config::parse(label + paths, app);
+        assert(cfg.entries(app, section).front().disabled(app));
+        assert(cfg.serialize() == label + paths);
+        // Saving a different field must also suppress previously active names.
+        cfg.set(loader ? "VIDEO_MODE" : "OSDSYS_video_mode", "PAL");
+        auto saved = cfg.organized();
+        assert(saved.find("# " + label) != string::npos);
+        cfg = Config::parse(saved, app);
+        assert(cfg.organized() == saved && cfg.get(name).empty());
+        auto entries = cfg.entries(app, section);
+        assert(entries.front().disabled(app));
+        entries.front().slots.push_back({3, {"mc0:/C.ELF"}});
+        cfg.replace(app, section, entries);
+        assert(cfg.get(name) == "Games");
+        assert(cfg.get(first).empty() && cfg.get(second).empty());
+      }
+
+      auto cfg = Config::parse(label + path + "# " + fallback + arg + " = --test\n", app);
+      auto entries = cfg.entries(app, section);
+      assert(!entries.front().disabled(app));
+      entries.front().slots[0].path.off = true;
+      cfg.replace(app, section, entries);
+      assert(cfg.get(name).empty() && cfg.get(arg).empty());
+      cfg = Config::parse(cfg.organized(), app);
+      entries = cfg.entries(app, section);
+      assert(entries.front().disabled(app) && entries.front().slots[1].path.off);
+      entries.front().slots[0].path.off = false;
+      cfg.replace(app, section, entries);
+      assert(cfg.get(name) == "Games" && cfg.get(first) == "mc0:/A.ELF");
+      assert(cfg.get(second).empty() && cfg.get(arg) == "--test");
+
+      entries = cfg.entries(app, section);
+      entries.front().slots.clear();
+      cfg.replace(app, section, entries);
+      assert(cfg.get(name).empty() && cfg.serialize().find("# " + label) != string::npos);
+      cfg = Config::parse(label + "# " + path + fallback, app);
+      assert(!cfg.entries(app, section).front().disabled(app));
+      assert(Config::parse(cfg.organized(), app).get(name) == "Games");
+
+      // A commented backup for the same slot must not become the selected
+      // target just because the last active path was disabled.
+      cfg = Config::parse(label + path + "# " + first + " = other\n", app);
+      entries = cfg.entries(app, section);
+      entries.front().slots.front().path.off = true;
+      cfg.replace(app, section, entries);
+      cfg = Config::parse(cfg.organized(), app);
+      entries = cfg.entries(app, section);
+      entries.front().toggle(app);
+      cfg.replace(app, section, entries);
+      assert(cfg.get(first) == "mc0:/A.ELF" && cfg.get(name) == "Games");
+    }
+  }
+  for (auto app : {App::OSD, App::HOSD, App::FreeMC, App::FreeHD}) {
+    const string name = freeBoot(app) ? "No path" : "$!Section";
+    auto cfg = Config::parse("name_OSDSYS_ITEM_1 = " + name + "\n", app);
+    assert(!cfg.entries(app, {Group::Menu}).front().disabled(app));
+    assert(Config::parse(cfg.organized(), app).get("name_OSDSYS_ITEM_1") == name);
+  }
+}
+
+void recovery() {
+  disk.clear();
+  Document d;
+  const string file = "mc0:/SYS-CONF/PS2BBL.INI", backup = file + ".r3bak";
+  assert(d.open(App::PS2BBL, file));
+  failWrite = file;
+  assert(!d.save().empty() && !disk.count(file) && d.changed());
+  assert(d.save().empty() && !d.changed());
+  const auto original = disk.at(file);
+  d.config.set("KEY_READ_WAIT_TIME", "1900");
+  failWrite = backup;
+  assert(!d.save().empty() && !disk.count(backup) && disk[file] == original);
+  assert(d.save().empty() && !d.changed());
+  const auto previous = disk.at(file);
+  failRemove = backup;
+  d.config.set("VIDEO_MODE", "PAL");
+  assert(d.save().empty() && !d.changed() && d.backupLeft && disk.at(backup) == previous);
+  failRemove.clear();
+  d.config.set("VIDEO_MODE", "NTSC");
+  const auto valid = disk.at(file);
+  assert(!d.save().empty() && disk.at(file) == valid && disk.at(backup) == previous);
+  disk.erase(backup);
+  failRecovery = file;
+  assert(d.save().find(backup) != string::npos && disk.at(backup) == valid);
+  failRecovery.clear();
+  disk.erase(file);
+  assert(d.open(App::PS2BBL, file) && !d.save().empty() && disk.at(backup) == valid && !disk.count(file));
+  disk.erase(backup);
+  disk[file] = "\xef\xbb\xbfKEY_READ_WAIT_TIME=1500\rDISC_STOP=1\r\nVIDEO_MODE=PAL\n";
+  assert(d.open(App::PS2BBL, file) && !d.changed());
+  assert(d.config.get("KEY_READ_WAIT_TIME") == "1500");
+  int count = writes;
+  assert(d.save().empty() && writes == count);
+  d.config.set("KEY_READ_WAIT_TIME", "1200");
+  assert(d.save().empty() && starts(disk[file], "\xef\xbb\xbf") && !d.changed());
+  assert(d.config.get("DISC_STOP") == "1" && d.config.get("VIDEO_MODE") == "PAL");
+  disk[file] = "KEY_READ_WAIT_TIME=1500\rDISC_STOP=1\r";
+  assert(d.open(App::PS2BBL, file) && !d.changed());
+  d.config.set("KEY_READ_WAIT_TIME", "1234");
+  assert(d.save().empty() && d.config.get("DISC_STOP") == "1");
+  disk[file] = string(4097, '\r');
+  assert(!d.open(App::PS2BBL, file));
+  disk[file] = string("abc\0def", 7);
+  assert(!d.open(App::PS2BBL, file));
+  disk[file] = "VIDEO_MODE=PAL\n";
+  assert(d.open(App::PS2BBL, file));
+  d.config.set("unknown", string(128 * 1024, 'x'));
+  assert(!d.save().empty() && disk[file] == "VIDEO_MODE=PAL\n" && !disk.count(backup));
 }
 
 void storage() {
@@ -337,6 +545,89 @@ void leaveTarget(App target) {
     if (target != App::HOSD) presses.push_back(Back);
   }
   presses.insert(presses.end(), {Back, OK});
+}
+
+void editorSaves() {
+  auto edit = [](App app, const string &input, std::initializer_list<Key> script) {
+    disk.clear();
+    views.clear();
+    const auto file = locations(app, "mc0:/", true, true).front();
+    disk[file] = input;
+    openTarget(app);
+    presses.insert(presses.end(), script);
+    leaveTarget(app);
+    UI({"mc0:/", true, true}).run();
+    assert(presses.empty());
+    return disk.at(file);
+  };
+  for (App app : {App::PS2BBL, App::PSX, App::FreeMC, App::FreeHD}) {
+    const bool loader = bbl(app);
+    const string key = loader ? "KEY_READ_WAIT_TIME" : "pad_delay";
+    const string value = loader ? "1500" : "200";
+    const string timer = key + " = " + value + "\n";
+    if (loader) {
+      for (bool automatic : {true, false}) {
+        const string keyId = automatic ? "AUTO" : "TRIANGLE";
+        const string name = "NAME_" + keyId;
+        const string path = "LK_" + keyId + "_E1";
+        string data = name + " = Games\n" + path + " = mc0:/BOOT.ELF\n";
+        for (bool disabled : {true, false}) {
+          data = automatic ? edit(app, data, {Down, OK, Down, Down, Triangle, Start, OK, Back})
+                           : edit(app, data, {Up, OK, OK, Down, Triangle, Start, OK, Back});
+          const auto cfg = Config::parse(data, app);
+          assert(cfg.get(name).empty() == disabled && cfg.get(path).empty() == disabled);
+          bool seen = false, after = false;
+          for (const auto &view : views)
+            if (view.page == (automatic ? Page::Fields : Page::Paths)) {
+              after = view.rows.at(automatic ? 1 : 0).disabled;
+              if (!seen) assert(after != disabled);
+              seen = true;
+            }
+          assert(seen && after == disabled);
+        }
+      }
+      assert(edit(app, timer, {Down, OK, OK, OK, Back, Back}) == timer);
+      auto saved = edit(app, timer, {Down, OK, OK, Left, Up, OK, Start, OK, Back});
+      assert(Config::parse(saved).get(key) == "1501");
+      saved = edit(app, "video_mode = PAL\n", {OK, Right, Start, OK, Back});
+      assert(saved.find("video_mode = 480P") != string::npos && saved.find("VIDEO_MODE") == string::npos);
+      saved = edit(app, timer, {Down, OK, L2, Start, OK, Back});
+      assert(Config::parse(saved).get(key) == "500");
+    } else {
+      assert(edit(app, timer, {Down, Down, Down, OK, OK, OK, Back, Back}) == timer);
+    }
+  }
+  auto saved = edit(App::GSM, "SLUS_200.02 = fp2:2\n# SLUS_200.02 = fp1\n",
+                    {Down, Down, Square, Down, OK, OK, Start, OK, Back});
+  assert(Config::parse(saved).get("SLUS_200.02") == "fp2:2" && saved.find("fp1") == string::npos);
+  saved = edit(App::MBR, "boot_auto = $PSBBN\nboot_auto = mc0:/BOOT.ELF\nboot_auto_arg1 = -dev9=NIC\n",
+               {Up, OK, Triangle, Start, OK, Back});
+  assert(saved.find("# boot_auto_arg1 = -dev9=NIC\n") != string::npos);
+  for (auto app : {App::OSD, App::HOSD}) {
+    const string item = "name_OSDSYS_ITEM_1 = App\npath1_OSDSYS_ITEM_1 = mc0:/A.ELF\n";
+    saved = edit(app, item, {Up, OK, OK, Down, OK, Triangle, Start, OK, Back});
+    assert(Config::parse(saved).get("name_OSDSYS_ITEM_1").empty());
+    saved = edit(app, saved, {Up, OK, OK, Down, OK, Triangle, Start, OK, Back});
+    assert(Config::parse(saved).get("name_OSDSYS_ITEM_1") == "App");
+    for (const auto &view : views)
+      if (view.page == Page::MenuEntries) assert(view.rows.front().disabled);
+    saved = edit(app, item, {Up, OK, OK, Down, OK, Square, Up, OK, OK, Start, OK, Back});
+    assert(saved.find("# name_OSDSYS_ITEM_1 = App") != string::npos && saved.find("path1_") == string::npos);
+    saved = edit(app, saved, {Up, OK, OK, Down, OK, OK, Down, Down, Down, OK, Start, OK, Back});
+    assert(Config::parse(saved).get("name_OSDSYS_ITEM_1") == "App");
+    saved = edit(app, "name_OSDSYS_ITEM_1 = App\npath2_OSDSYS_ITEM_1 = fallback\n"
+                      "path1_OSDSYS_ITEM_1 = first\n# path1_OSDSYS_ITEM_1 = alt\n"
+                      "name_OSDSYS_ITEM_2 = Other\npath1_OSDSYS_ITEM_2 = dvd\n",
+                 {Up, OK, Down, Triangle, Start, OK, Back});
+    assert(saved.find("path1_OSDSYS_ITEM_1 = first\n# path1_OSDSYS_ITEM_1 = alt\npath2_") != string::npos);
+    assert(saved.find("# name_OSDSYS_ITEM_2 = Other") != string::npos);
+    auto fields = schema(app).back();
+    assert(fields.back().limit == 49 && fields[fields.size() - 2].limit == 49);
+    string full;
+    for (int i = 1; i <= 200; ++i)
+      full += "name_OSDSYS_ITEM_" + std::to_string(i) + "=Game\npath1_OSDSYS_ITEM_" + std::to_string(i) + "=dvd\n";
+    assert(edit(app, full, {Up, OK, Select, Back, Back}) == full);
+  }
 }
 
 void interface() {
@@ -849,7 +1140,7 @@ void controller() {
   presses.insert(presses.end(), {OK, Right, Start, OK, Back});
   leaveTarget(App::OSD);
   UI({"mc0:/", true, true}).run();
-  assert(presses.empty() && disk[file] == "OSDSYS_video_mode = PAL\n# untouched\n");
+  assert(presses.empty() && disk[file] == "# [Global]\nOSDSYS_video_mode=PAL\n# untouched\n");
   int count = writes;
   openTarget(App::OSD);
   presses.insert(presses.end(), {OK, Right, Back, Back, Triangle});
@@ -914,7 +1205,11 @@ int main() {
   r3::transitionGeometry();
   r3::stickDeadZones();
   r3::formats();
+  r3::organizedFiles();
   r3::storage();
+  r3::recovery();
+  r3::pathlessNames();
+  r3::editorSaves();
   r3::interface();
   r3::videoSettings();
   r3::deviceChoices();

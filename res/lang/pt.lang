@@ -553,3 +553,6 @@ hint.no=Não
 hint.left=Esquerda
 hint.right=Direita
 hint.load=Carregar
+path_picker.path_too_long=Tamanho máximo do caminho em bytes
+menu_entries.limit=O menu suporta até 200 entradas ativas.
+editor.backup_left=Cópia mantida

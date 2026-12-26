@@ -153,15 +153,15 @@ Read readFile(const string &path, string &data, int limit) {
   return fileXioClose(fd) >= 0 && ok ? Read::Ok : Read::Error;
 }
 
-bool writeFile(const string &path, const string &data, bool create) {
+Write writeFile(const string &path, const string &data, bool create) {
   Access access(path);
   const string &file = access.path;
-  if (file.empty()) return false;
+  if (file.empty()) return Write::Unopened;
   if (create) {
-    if (!missing(file)) return false;
+    if (!missing(file)) return Write::Unopened;
     for (auto slash = file.find('/'); slash != string::npos; slash = file.find('/', slash + 1)) {
       if (slash && file[slash - 1] != ':' && !directory(file.substr(0, slash + 1)) &&
-          fileXioMkdir(file.substr(0, slash).c_str(), 0777) < 0) return false;
+          fileXioMkdir(file.substr(0, slash).c_str(), 0777) < 0) return Write::Unopened;
     }
   }
   // mcman recreates an existing file only when sceMcFileCreateFile
@@ -169,19 +169,19 @@ bool writeFile(const string &path, const string &data, bool create) {
   int flags = FIO_O_WRONLY | FIO_O_TRUNC | FIO_O_CREAT;
   if (create) flags |= FIO_O_EXCL;
   int fd = fileXioOpen(file.c_str(), flags, 0666);
-  if (fd < 0) return false;
+  if (fd < 0) return Write::Unopened;
   size_t i = 0;
   while (i < data.size()) {
     int n = fileXioWrite(fd, data.data() + i, std::min<size_t>(16384, data.size() - i));
     if (n <= 0) break;
     i += n;
   }
-  return fileXioClose(fd) >= 0 && i == data.size();
+  return fileXioClose(fd) >= 0 && i == data.size() ? Write::Complete : Write::Incomplete;
 }
 
-void removeBackup(const string &path) {
+bool removeFile(const string &path) {
   Access access(path);
-  if (!access.path.empty()) fileXioRemove(access.path.c_str());
+  return !access.path.empty() && fileXioRemove(access.path.c_str()) >= 0;
 }
 
 Platform startup(const string &elf) {

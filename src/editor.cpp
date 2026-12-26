@@ -49,7 +49,7 @@ Input UI::digits(const Field &field, const string &value, View &view, int sel) {
   const bool color = field.kind == Color, rgb = app == App::Settings;
   const bool timer = isTimer(field);
   const int channels = color ? (rgb ? 3 : 4) : 1;
-  const int places = color || timer ? 3 : int(to_string(std::max(std::abs(field.min), field.max)).size());
+  const int places = color ? 3 : int(to_string(std::max(std::abs(field.min), field.max)).size());
   int v[4] = {};
   if (color) {
     unsigned c[4] = {0, 0, 0, 128};
@@ -57,7 +57,6 @@ Input UI::digits(const Field &field, const string &value, View &view, int sel) {
     for (int i = 0; i < channels; ++i) v[i] = std::min(c[i], 255u);
   } else {
     v[0] = numberValue(field, value);
-    if (timer) v[0] = (v[0] + 500) / 1000;
   }
   view.hints = {label("confirm"), color ? label("channel") : "", {}, {}, label("cancel")};
   auto &row = view.rows[sel];
@@ -75,7 +74,11 @@ Input UI::digits(const Field &field, const string &value, View &view, int sel) {
       auto number = to_string(std::abs(v[i]));
       row.value += string(places - number.size(), '0') + number;
     }
-    if (timer) row.value += " " + t(v[0] == 1 ? "common.second" : "common.seconds");
+    if (timer) {
+      row.value.insert(places - 3, ".");
+      if (pos >= places - 3) ++row.digit;
+      row.value += " " + t(v[0] == 1000 ? "common.second" : "common.seconds");
+    }
     if (field.key == "video_mode_delay") row.value += " ms";
     char hex[64];
     if (color) {
@@ -92,13 +95,13 @@ Input UI::digits(const Field &field, const string &value, View &view, int sel) {
       if (rgb && color) configure(doc.config, platform.cwd);
       return {};
     }
-    if (k == OK) return color ? string(hex) : to_string(v[0] * (timer ? 1000 : 1));
+    if (k == OK) return color ? string(hex) : to_string(v[0]);
     if (k == Left || k == Right) pos = wrap(pos + (k == Right ? 1 : -1), channels * places);
     if (color && k == Square) pos = wrap(pos + places, channels * places);
     if (k == Up || k == Down) {
       int step = k == Up ? 1 : -1;
       for (int i = pos % places + 1; i < places; ++i) step *= 10;
-      int low = color ? 0 : field.min, high = color ? 255 : timer ? field.max / 1000 : field.max;
+      int low = color ? 0 : field.min, high = color ? 255 : field.max;
       v[channel] = std::clamp(v[channel] + step, low, high);
     }
   }
@@ -129,18 +132,26 @@ void UI::titles() {
   int sel = 0;
   auto &cfg = doc.config;
   while (true) {
-    Rows rows = {{t("egsm.default_label"), cfg.get("default", "disabled")}};
+    Rows rows = {{t("egsm.default_label"), t("common.off")}};
     Strings keys = {"default"};
-    for (auto &l : cfg.lines) {
-      if (l.key == "default") rows[0] = {rows[0].title, l.value, "", l.hashes != 0};
-      else if (!l.key.empty() && titleId(l.key) == l.key) {
+    vector<size_t> sources = {string::npos};
+    for (size_t i = 0; i < cfg.lines.size(); ++i) {
+      const auto &l = cfg.lines[i];
+      if (l.key == "default") {
+        if (!l.hashes || sources[0] == string::npos) {
+          rows[0] = {rows[0].title, l.value, "", l.hashes != 0};
+          sources[0] = i;
+        }
+      } else if (!l.key.empty() && titleId(l.key) == l.key) {
+        sources.push_back(i);
         keys.push_back(l.key);
         rows.emplace_back(l.key, l.value, "", l.hashes != 0);
       }
     }
     auto hints = editorHints(label("edit"));
     hints.square = label("actions");
-    for (auto &row : rows) row.triangle = label(row.disabled ? "enable" : "disable");
+    for (size_t i = 0; i < rows.size(); ++i)
+      if (sources[i] != string::npos) rows[i].triangle = label(rows[i].disabled ? "enable" : "disable");
     View editor{"eGSM", doc.path, std::move(rows), hints, Scene::Editor};
     Key k = menu(Page::GameTitles, editor, sel);
     if (k == Square) {
@@ -152,8 +163,13 @@ void UI::titles() {
     }
     if (k == Back) return;
     string key = keys[sel];
-    if (k == Square && sel && confirm(label("remove"), key)) cfg.erase(key);
-    if (k == Triangle) cfg.set(key, editor.rows[sel].value, !editor.rows[sel].disabled);
+    const size_t source = sources[sel];
+    if (k == Square && sel && confirm(label("remove"), key)) {
+      cfg.lines.erase(cfg.lines.begin() + source);
+      continue;
+    }
+    if (k == Triangle && source != string::npos)
+      cfg.lines[source].update(editor.rows[sel].value, !editor.rows[sel].disabled);
     if (k == Select || k == OK) {
       if (k == Select) {
         auto text = input(t("egsm.title_id_prompt"), "", 11, InputMode::Title);
@@ -165,7 +181,9 @@ void UI::titles() {
         }
       }
       auto val = gsm(k == Select ? "" : editor.rows[sel].value);
-      if (val) cfg.set(key, *val, k == OK && editor.rows[sel].disabled);
+      if (!val) continue;
+      if (k == Select || source == string::npos) cfg.set(key, *val);
+      else cfg.lines[source].update(*val, cfg.lines[source].hashes);
     }
   }
 }
@@ -255,7 +273,12 @@ Input UI::editField(const Field &field, View &editor, int sel, Key key, bool men
   case Path:
     if (key == OK) {
       Values unused;
-      return path(value, Group::Menu, unused, false);
+      auto selected = path(value, Group::Menu, unused, false);
+      if (selected && selected->size() > size_t(field.limit)) {
+        alert(t("path_picker.invalid_selection_title"), t("path_picker.path_too_long") + " " + to_string(field.limit));
+        return {};
+      }
+      return selected;
     }
     break;
   case Text:
@@ -352,7 +375,8 @@ void UI::edit(const string &file) {
     if (!error.empty()) alert(t("editor.save_failed"), error, Page::SaveDialog);
     else {
       if (app == App::Settings) previous = doc.config;
-      alert(t("editor.saved"), file, Page::SaveDialog);
+      alert(t("editor.saved"), doc.backupLeft ? t("editor.backup_left") + " " + file + ".r3bak" : file,
+            Page::SaveDialog);
       if (!save) break;
     }
   }

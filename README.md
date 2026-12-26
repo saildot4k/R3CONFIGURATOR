@@ -29,7 +29,15 @@ In OSDMenu and HOSDMenu, **OSD custom menu options → Browser launcher** contro
 
 The last two rows of **Disc and application launch modifiers** set the DVD Player and ESR launcher ELF paths. [OSDMenu and HOSDMenu](https://github.com/pcm720/OSDMenu/blob/main/patcher/README.md#osdmenucnf) use them for `dvd` entries and discs opened in the Browser. [OSDMenu MBR](https://github.com/pcm720/OSDMenu/blob/main/mbr/README.md) uses them for its `dvd` handler. Press **Triangle** on a configured path to remove the override.
 
-The first native build should be tested on copies of your files. The editor checks the original contents again before writing and verifies the saved bytes. On updates it first writes a verified `.r3bak` copy beside the original. Leave space for both files. If recovery fails or a backup already exists, inspect both files before renaming or removing the backup. Saves are limited to 128 KiB and 4096 newline characters.
+### How files are saved
+
+Opening a file and backing out leaves it untouched. When you save changes, the editor groups settings under comment headings such as `# [Global]`, `# [Auto boot]` and `# [Launch keys]`. Only populated sections appear. Menu items and numbered paths are sorted numerically. **Check hand-edited fallback paths before saving.** OSDMenu tries paths in file order, so give your preferred path the lowest number. Repeated MBR paths keep their order. Unrecognized settings go under `# [Other]`.
+
+The editor preserves commented alternatives, a UTF-8 BOM and LF or CRLF endings. It converts legacy CR-only line breaks to LF on save. For repeated scalar settings, the last active assignment is edited. BBL key names are case-insensitive. Auto boot timers show seconds with millisecond precision. BBL requires at least 500 ms. OSDMenu and HOSDMenu support 200 enabled menu entries and up to 49 bytes for each Browser DVD Player or ESR override.
+
+OSDMenu and HOSDMenu menu items and PS2BBL and PSXBBL launch keys (including Auto boot) need at least one enabled, nonempty path. If none remain, the editor dims the entry and comments out its name on save. Adding or enabling a path restores an automatically disabled name. A second `#` preserves paths and arguments disabled individually while the entire entry is disabled. OSDMenu separators (`$!`) can stay enabled without paths. FreeMCBoot and FreeHDBoot handle path availability themselves.
+
+Test on copies of your files. The editor checks the original contents again before writing and verifies the saved bytes. On updates it first writes a verified `.r3bak` copy beside the original. Leave space for both files. After a failed creation, the editor only removes a partial file it created if the contents match the start of the intended write. If recovery fails or a backup already exists, inspect both files before renaming or removing the backup. Saves are limited to 128 KiB and 4096 line breaks, including section headings.
 
 ## Controls
 

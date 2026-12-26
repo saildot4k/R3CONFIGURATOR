@@ -86,7 +86,7 @@ vector<Fields> schema(App app) {
       {"APP_GAMEID", Toggle, "1"},
       {"CDROM_DISABLE_GAMEID", Toggle, "0"},
   }, {
-      {"KEY_READ_WAIT_TIME", Number, "6000", {}, 0, 600000, 100},
+      {"KEY_READ_WAIT_TIME", Number, "6000", {}, 500, 600000, 100},
   }};
   Fields disc = {
       {"cdrom_skip_ps2logo", Toggle, "1"},
@@ -143,8 +143,12 @@ vector<Fields> schema(App app) {
   }};
   menu.insert(menu.begin() + 1, Field{"OSDSYS_browser_launcher", Toggle, "1"});
   disc.push_back({"path_DKWDRV_ELF", Path, ""});
-  disc.push_back({"path_DVDPLAYER_ELF", Path, ""});
-  disc.push_back({"path_ESR_ELF", Path, ""});
+  // The patcher's Browser overrides each have a 50-byte buffer including NUL.
+  for (const char *key : {"path_DVDPLAYER_ELF", "path_ESR_ELF"}) {
+    Field path{key, Path, ""};
+    path.limit = 49;
+    disc.push_back(path);
+  }
   return {{
       {"OSDSYS_video_mode", Choice, "AUTO", {"AUTO", "PAL", "NTSC", "480p", "1080i"}},
       {"OSDSYS_region", Choice, "AUTO", {"AUTO", "jap", "usa", "eur"}},

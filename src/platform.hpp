@@ -9,12 +9,14 @@ Platform startup(const string &elf);
 bool cardPresent(int slot);
 bool list(const string &path, vector<File> &files);
 Read readFile(const string &path, string &data, int limit = 128 * 1024);
-bool writeFile(const string &path, const string &data, bool create);
-void removeBackup(const string &path);
+enum class Write { Unopened, Incomplete, Complete };
+Write writeFile(const string &path, const string &data, bool create);
+bool removeFile(const string &path);
 
 struct Document {
   string path, original;
   bool exists = false;
+  bool backupLeft = false;
   Config config;
   bool open(App app, const string &file);
   bool changed() const;

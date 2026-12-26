@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <iterator>
+#include <tuple>
 
 namespace r3 {
 using std::to_string;
@@ -39,15 +41,31 @@ string titleId(const string &input) {
   return letters + "_" + digits.substr(0, 3) + "." + digits.substr(3);
 }
 
-Config Config::parse(const string &data) {
+void Line::update(const string &newValue, int newHashes) {
+  if (value == newValue && hashes == newHashes) return;
+  if (!raw.empty() && hashes == newHashes) {
+    auto start = raw.find('=') + 1;
+    while (start < raw.size() && (raw[start] == ' ' || raw[start] == '\t')) ++start;
+    raw.replace(start, value.size(), newValue);
+  } else raw.clear();
+  value = newValue;
+  hashes = newHashes;
+}
+
+Config Config::parse(const string &data, App app) {
   Config cfg;
-  cfg.trailing = data.empty() || data.back() == '\n';
-  if (data.find("\r\n") != string::npos) cfg.newline = "\r\n";
-  for (size_t pos = 0; pos < data.size();) {
-    size_t end = data.find('\n', pos);
+  cfg.target = app;
+  cfg.bom = starts(data, "\xef\xbb\xbf");
+  cfg.trailing = data.empty() || data.back() == '\n' || data.back() == '\r';
+  for (size_t pos = cfg.bom ? 3 : 0; pos < data.size();) {
+    size_t end = data.find_first_of("\r\n", pos);
     string raw = data.substr(pos, end - pos);
-    if (!raw.empty() && raw.back() == '\r') raw.pop_back();
     Line line;
+    if (end != string::npos) {
+      pos = end + (data.compare(end, 2, "\r\n") == 0 ? 2 : 1);
+      line.ending = data.substr(end, pos - end);
+      if (cfg.lines.empty()) cfg.newline = line.ending;
+    }
     line.raw = raw;
     string s = trim(raw);
     while (line.hashes < 2 && starts(s, "#")) {
@@ -61,13 +79,13 @@ Config Config::parse(const string &data) {
     }
     cfg.lines.push_back(std::move(line));
     if (end == string::npos) break;
-    pos = end + 1;
   }
   return cfg;
 }
 
 Config Config::defaults(App app) {
   Config cfg;
+  cfg.target = app;
   if (app == App::GSM) cfg.set("default", "");
   for (const auto &fields : schema(app))
     for (const auto &f : fields)
@@ -76,36 +94,45 @@ Config Config::defaults(App app) {
 }
 
 string Config::serialize() const {
-  string result;
+  string result = bom ? "\xef\xbb\xbf" : "";
   for (const auto &line : lines) {
     if (!line.raw.empty() || line.key.empty()) result += line.raw;
     else {
       if (line.hashes) result += string(line.hashes, '#') + " ";
       result += line.key + " = " + line.value;
     }
-    if (trailing || &line != &lines.back()) result += newline;
+    if (trailing || &line != &lines.back()) result += line.ending.empty() ? newline : line.ending;
   }
   return result;
 }
 
+static bool sameKey(App app, const string &a, const string &b) {
+  return a == b || (bbl(app) && a.size() == b.size() && lower(a) == lower(b));
+}
+
 string Config::get(const string &key, const string &fallback) const {
-  for (const auto &l : lines) if (l.key == key && !l.hashes) return l.value;
+  // Loaders apply scalar assignments in order. Repeated arguments are
+  // handled separately by entries(), and never go through this lookup.
+  for (auto i = lines.rbegin(); i != lines.rend(); ++i)
+    if (!i->hashes && sameKey(target, i->key, key)) return i->value;
   return fallback;
 }
 
 void Config::set(const string &key, const string &value, int hashes) {
-  Line *target = nullptr;
-  for (auto &l : lines) {
-    if (l.key != key) continue;
-    target = &l;
-    if (!l.hashes) break;
+  for (auto i = lines.rbegin(); i != lines.rend(); ++i) {
+    if (!i->hashes && sameKey(target, i->key, key)) {
+      i->update(value, hashes);
+      return;
+    }
   }
-  if (!target) lines.push_back({key, value, hashes});
-  else if (target->value != value || target->hashes != hashes) *target = {key, value, hashes};
+  lines.push_back({key, value, hashes});
 }
 
 void Config::erase(const string &key) {
-  lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const Line &l) { return l.key == key; }), lines.end());
+  // Reset the effective setting without consuming commented alternatives.
+  lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const Line &l) {
+    return !l.hashes && sameKey(target, l.key, key);
+  }), lines.end());
 }
 
 namespace {
@@ -135,7 +162,7 @@ Match match(const string &key, App app, const Section &section) {
       if (slot) return {File, n, slot};
     }
   } else if (section.type == Group::IRX) {
-    if (starts(key, "LOAD_IRX_E")) {
+    if (starts(lower(key), "load_irx_e")) {
       int slot = indexOf(key.substr(10));
       if (slot && slot <= 10) return {File, 1, slot};
     }
@@ -164,110 +191,345 @@ int rank(const string &value, bool mbr) {
   string key = lower(trim(value.substr(0, value.find('='))));
   if (mbr && key == "-noflags") return 3;
   if (key == "-gsm") return 2;
-  if (key == "-appid" || key == "-titleid" || key == "-dev9" || key == "-psxmode" || key == "-patinfo") return 1;
+  if (key == "-appid" || key == "-titleid" || key == "-dev9" || key == "-psxmode" ||
+      key == "-patinfo" || key == "-disc_stop") return 1;
   return 0;
 }
+
+enum Heading {
+  Global, Visibility, Transitions, Colors, CustomMenu, Disc, Modules, Auto, Launch, Items, Titles, Other
+};
+const char *const headings[] = {
+  "# [Global]", "# [App visibility]", "# [Scene transitions]", "# [Colors]",
+  "# [Custom menu]", "# [Disc and application launch modifiers]", "# [IRX modules]",
+  "# [Auto boot]", "# [Launch keys]", "# [Menu entries]", "# [Game titles]", "# [Other]"
+};
+
+struct Order {
+  Heading group;
+  int item = 0, slot = 0, part = 0;
+  bool operator<(const Order &o) const {
+    return std::tie(group, item, slot, part) < std::tie(o.group, o.item, o.slot, o.part);
+  }
+};
+
+struct Layout {
+  App app;
+  vector<Fields> fields;
+  Strings buttons;
+  explicit Layout(App target) : app(target), fields(schema(app)) {
+    if (freeBoot(app) || bbl(app) || app == App::MBR) {
+      buttons = hotkeys(app);
+      if (app != App::MBR) buttons.insert(buttons.begin(), bbl(app) ? "AUTO" : "Auto");
+    }
+  }
+
+  Order order(const string &key) const {
+    if (app == App::GSM) {
+      if (key == "default") return {Global};
+      return {titleId(key) == key ? Titles : Other};
+    }
+    for (size_t i = 0; i < fields.size(); ++i) {
+      int position = 0;
+      for (auto &field : fields[i]) {
+        ++position;
+        if (!sameKey(app, key, field.key)) continue;
+        Heading group = Global;
+        if (app == App::Settings) {
+          if (starts(key, "show_")) group = Visibility;
+          else if (starts(key, "scene_transition")) group = Transitions;
+          else if (field.kind == Color) group = Colors;
+        } else if (bbl(app)) group = i ? Auto : Global;
+        else if (app == App::MBR) group = i ? Disc : Global;
+        else if (i == 1) group = CustomMenu;
+        else if (i == 2) group = Disc;
+        else if (i == 3) group = Auto;
+        return {group, 0, position};
+      }
+    }
+    if (bbl(app)) {
+      auto irx = match(key, app, {Group::IRX});
+      if (irx.part) return {Modules, irx.slot};
+    } else if (app != App::Settings && app != App::MBR) {
+      auto m = match(key, app, {Group::Menu});
+      if (m.part) return {Items, m.entry, m.part, m.slot};
+    }
+    for (size_t i = 0; i < buttons.size(); ++i) {
+      auto m = match(key, app, {Group::Launch, buttons[i]});
+      if (m.part) return {i ? Launch : Auto, int(i + 1), m.slot, m.part};
+    }
+    return {Other};
+  }
+};
 } // namespace
+
+bool Entry::missingPath(App app) const {
+  if (app == App::OSD || app == App::HOSD) {
+    if (starts(name, "$!")) return false;
+  } else if (!bbl(app)) return false;
+  return std::none_of(slots.begin(), slots.end(), [](const Slot &s) {
+    return !s.path.off && !trim(s.path.text).empty();
+  });
+}
+
+void Entry::enableOnly(int slot) {
+  off = false;
+  for (auto &s : slots) s.path.off = s.index != slot;
+}
+
+void Entry::toggle(App app) {
+  if (!disabled(app)) {
+    off = true;
+    return;
+  }
+  off = false;
+  // A whole-entry toggle restores its former paths. If the last path
+  // was disabled individually, Enable must also restore a usable path.
+  if (missingPath(app))
+    for (auto &s : slots) if (!s.path.text.empty()) s.path.off = false;
+}
+
+string Config::organized() const {
+  // Headings are comments in every supported format. Stable sorting keeps
+  // repeated arguments and MBR fallback paths in their original order.
+  const Layout layout(target);
+  // An unrelated settings edit can be the first save of a hand-written
+  // file. Apply the same rule here without dirtying the file on open.
+  vector<unsigned char> suppress(lines.size());
+  auto checkNames = [&](const Section &section) {
+    for (const auto &entry : entries(target, section)) {
+      if (entry.off || !entry.missingPath(target) || entry.nameSource.line == string::npos ||
+          lines[entry.nameSource.line].hashes) continue;
+      auto mark = [&](const Source &source) {
+        if (source.line == string::npos) return;
+        suppress[source.line] = lines[source.line].hashes ? 2 : 1;
+        // An example with a single # would otherwise outrank a disabled
+        // path (##) when this file is reopened.
+        for (size_t i : source.alternatives) suppress[i] = 2;
+      };
+      mark(entry.nameSource);
+      for (const auto &arg : entry.args) mark(arg.source);
+      for (const auto &slot : entry.slots) {
+        mark(slot.path.source);
+        for (const auto &arg : slot.args) mark(arg.source);
+      }
+    }
+  };
+  if (target == App::OSD || target == App::HOSD) checkNames({Group::Menu});
+  if (bbl(target)) for (const auto &button : layout.buttons) checkNames({Group::Launch, button});
+  struct Record { Order order; size_t first, last; };
+  vector<Record> records;
+  Config output;
+  output.bom = bom;
+  output.newline = newline == "\r" ? "\n" : newline;
+  output.trailing = trailing;
+  output.lines.reserve(lines.size() + 24);
+  auto append = [&](size_t index) {
+    const auto &line = lines[index];
+    output.lines.push_back(line);
+    if (suppress[index]) output.lines.back().update(line.value, suppress[index]);
+    if (line.ending == "\r") output.lines.back().ending = "\n";
+  };
+  size_t first = 0;
+  bool preamble = true;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    const auto &line = lines[i];
+    if (line.key.empty()) {
+      if (std::find(std::begin(headings), std::end(headings), line.raw) == std::end(headings)) continue;
+      // Consume only the separator we generate immediately before a header.
+      size_t end = i;
+      if (end > first && lines[end - 1].raw.empty() && !preamble) --end;
+      for (size_t j = first; j < end; ++j) append(j);
+      first = i + 1;
+      preamble = false;
+      continue;
+    }
+    if (preamble) {
+      while (first < i) append(first++);
+      preamble = false;
+    }
+    records.push_back({layout.order(line.key), first, i});
+    first = i + 1;
+  }
+  std::stable_sort(records.begin(), records.end(), [](const Record &a, const Record &b) {
+    return a.order < b.order;
+  });
+  const Record *previous = nullptr;
+  for (const auto &record : records) {
+    const auto group = record.order.group;
+    if (!previous || previous->order.group != group) {
+      if (previous) output.lines.emplace_back();
+      output.lines.push_back({{}, {}, 0, headings[group]});
+    }
+    for (size_t i = record.first; i <= record.last; ++i) append(i);
+    previous = &record;
+  }
+  while (first < lines.size()) append(first++);
+  return output.serialize();
+}
 
 vector<Entry> Config::entries(App app, const Section &section) const {
   vector<Entry> out;
   if (section.type != Group::Menu) out.emplace_back().index = 1;
-  for (const auto &l : lines) {
+  for (size_t i = 0; i < lines.size(); ++i) {
+    const auto &l = lines[i];
     Match m = match(l.key, app, section);
     if (!m.part) continue;
-    auto e = std::lower_bound(out.begin(), out.end(), m.entry, [](const Entry &e, int i) { return e.index < i; });
+    auto e = std::lower_bound(out.begin(), out.end(), m.entry, [](const Entry &e, int n) { return e.index < n; });
     if (e == out.end() || e->index != m.entry) {
       e = out.emplace(e);
       e->index = m.entry;
     }
+    // A commented example never shadows an active value. Retain the other
+    // occurrences so moving or renumbering a slot also moves its alternatives.
+    auto select = [&](Source &source) {
+      if (source.line != string::npos) {
+        const auto &previous = lines[source.line];
+        const bool blankFallback = section.type == Group::Menu && m.part == File &&
+                                   !previous.hashes && !previous.value.empty() && l.value.empty();
+        if (blankFallback || (l.hashes && l.hashes >= previous.hashes)) {
+          source.alternatives.push_back(i);
+          return false;
+        }
+        source.alternatives.push_back(source.line);
+      }
+      source.line = i;
+      return true;
+    };
     if (m.part == Name) {
-      e->name = l.value;
-      e->off = l.hashes > 0;
+      if (select(e->nameSource)) {
+        e->name = l.value;
+        e->off = l.hashes > 0;
+      }
     } else if (m.part == File || m.slot) {
       if (!m.slot) m.slot = e->slots.size() + 1;
       auto it = std::lower_bound(e->slots.begin(), e->slots.end(), m.slot,
-                                 [](const Slot &s, int i) { return s.index < i; });
+                                 [](const Slot &s, int n) { return s.index < n; });
       if (it == e->slots.end() || it->index != m.slot) it = e->slots.insert(it, Slot{m.slot, {}});
-      if (m.part == File) it->path = {l.value, l.hashes > 0};
-      else it->args.push_back({l.value, l.hashes > 0});
-    } else e->args.push_back({l.value, l.hashes > 0});
-  }
-  // When the whole parent is disabled, ## alone marks a disabled child.
-  for (auto &e : out) {
-    if (section.type == Group::Menu && std::any_of(e.slots.begin(), e.slots.end(),
-        [](const Slot &s) { return !s.path.off && !s.path.text.empty(); })) e.off = false;
-    if (section.type == Group::Launch && !e.slots.empty())
-      e.off = std::all_of(e.slots.begin(), e.slots.end(), [](const Slot &s) { return s.path.off; });
-    if (!e.off) continue;
-    size_t path = 0, arg = 0;
-    vector<size_t> perSlot(e.slots.size());
-    for (const auto &l : lines) {
-      Match m = match(l.key, app, section);
-      if (m.entry != e.index || (m.part != File && m.part != Arg)) continue;
-      if (m.part == Arg && !m.slot) e.args[arg++].off = l.hashes > 1;
-      else {
-        if (!m.slot) m.slot = ++path;
-        for (size_t i = 0; i < e.slots.size(); ++i) {
-          auto &s = e.slots[i];
-          if (s.index != m.slot) continue;
-          if (m.part == File) s.path.off = l.hashes > 1;
-          else s.args[perSlot[i]++].off = l.hashes > 1;
+      if (m.part == File) {
+        if (select(it->path.source)) {
+          it->path.text = l.value;
+          it->path.off = l.hashes > 0;
         }
-      }
+      } else it->args.push_back({l.value, l.hashes > 0, {i}});
+    } else e->args.push_back({l.value, l.hashes > 0, {i}});
+  }
+  for (auto &e : out) {
+    if (section.type == Group::Launch && !e.slots.empty()) {
+      // An active BBL name with only commented slots is an old or hand-edited
+      // file. Those comments belong to the slots, not to a whole-key toggle.
+      const bool parent = !bbl(app) || e.nameSource.line == string::npos || e.off;
+      e.off = parent && std::all_of(e.slots.begin(), e.slots.end(), [app](const Slot &s) {
+        return s.path.off || (bbl(app) && s.path.text.empty());
+      });
     }
+    // A menu name controls its visibility even if its paths are still live.
+    // With a disabled parent, a second # marks an independently disabled child.
+    if (bbl(app) && e.nameSource.line != string::npos)
+      e.nameOff = lines[e.nameSource.line].hashes > int(e.off);
+    if (!e.off) continue;
+    auto child = [&](Value &v) {
+      if (v.source.line != string::npos) v.off = lines[v.source.line].hashes > 1;
+    };
+    for (auto &arg : e.args) child(arg);
+    for (auto &s : e.slots) {
+      child(s.path);
+      for (auto &arg : s.args) child(arg);
+    }
+    // A name suppressed solely for lack of a path becomes live as soon
+    // as a path is added. Keep individually disabled children disabled.
+    if (e.missingPath(app)) e.off = false;
   }
   return out;
 }
 
-void Config::replace(App app, const Section &section, const vector<Entry> &entries) {
+void Config::replace(App app, const Section &section, const vector<Entry> &updated) {
+  const bool menu = section.type == Group::Menu, mbr = app == App::MBR;
+  const auto before = entries(app, section);
+  vector<bool> remove(lines.size());
   Lines block;
-  const bool mbr = app == App::MBR;
-  for (auto &e : entries) {
-    auto emit = [&](const string &key, const Value &value) {
-      block.push_back({key, value.text, int(e.off) + int(value.off)});
+  // Leave untouched items and their comments in place. The save formatter
+  // will group the records once, after all nested edits have been committed.
+  auto mark = [&](const Entry &old, bool deleted) {
+    auto record = [&](const Source &source) {
+      if (source.line != string::npos) remove[source.line] = deleted;
+    };
+    record(old.nameSource);
+    for (const auto &arg : old.args) record(arg.source);
+    for (const auto &s : old.slots) {
+      record(s.path.source);
+      for (const auto &arg : s.args) record(arg.source);
+    }
+  };
+  for (const auto &old : before) mark(old, true);
+
+  for (const auto &e : updated) {
+    auto old = std::lower_bound(before.begin(), before.end(), e.index,
+                                [](const Entry &item, int n) { return item.index < n; });
+    if (menu && old != before.end() && *old == e && old->nameSource.line == e.nameSource.line) {
+      mark(*old, false);
+      continue;
+    }
+    const bool disabled = section.type != Group::IRX && e.disabled(app);
+    auto emit = [&](const string &key, const string &text, bool off, const Source &source, bool repeated = false) {
+      const int hashes = int(disabled) + int(off);
+      if (source.line == string::npos) {
+        block.push_back({key, text, hashes});
+        return;
+      }
+      // Numbered records can be updated in place, keeping their notes. For
+      // repeated keys the position itself carries the user's chosen order.
+      const bool primaryFirst = hashes && !source.alternatives.empty();
+      auto write = [&](size_t index, bool primary) {
+        auto &line = lines[index];
+        if (!sameKey(app, line.key, key)) {
+          line.key = key;
+          line.raw.clear();
+        }
+        if (primary) line.update(text, hashes);
+        else if (hashes == 2 || (!line.hashes && hashes)) line.update(line.value, hashes);
+        remove[index] = repeated || primaryFirst;
+        if (remove[index]) block.push_back(std::move(line));
+      };
+      // When every occurrence is commented, reopen the one the user disabled.
+      write(source.line, true);
+      for (size_t i : source.alternatives) write(i, false);
     };
     auto arguments = [&](const string &key, Values args) {
       std::stable_sort(args.begin(), args.end(), [=](const Value &a, const Value &b) {
         return rank(a.text, mbr) < rank(b.text, mbr);
       });
       int i = 0;
-      for (auto &a : args) emit(mbr ? key + to_string(++i) : key, a);
+      for (auto &a : args) emit(mbr ? key + to_string(++i) : key, a.text, a.off, a.source, true);
     };
     string item = "_OSDSYS_ITEM_" + to_string(e.index);
     string boot = "boot_" + section.button;
-    if (section.type == Group::Menu) emit("name" + item, {e.name});
-    else if (bbl(app) && !e.name.empty()) emit("NAME_" + section.button, {e.name});
-    bool psbbn = false;
+    if (menu && (!e.name.empty() || e.nameSource.line != string::npos))
+      emit("name" + item, e.name, false, e.nameSource);
+    else if (bbl(app) && !e.name.empty()) emit("NAME_" + section.button, e.name, e.nameOff, e.nameSource);
     for (auto &s : e.slots) {
       string n = to_string(s.index);
-      if (section.type == Group::IRX) emit("LOAD_IRX_E" + n, s.path);
-      else if (section.type == Group::Menu) emit("path" + n + item, s.path);
-      else if (mbr) {
-        emit(boot, s.path);
-        if (!s.path.off && lower(s.path.text) == "$psbbn") psbbn = true;
-      } else {
-        string suffix = section.button + "_E" + n;
-        emit("LK_" + suffix, s.path);
-        arguments("ARG_" + suffix, s.args);
-      }
+      string suffix = section.button + "_E" + n;
+      string key = section.type == Group::IRX ? "LOAD_IRX_E" + n :
+                   menu ? "path" + n + item : mbr ? boot : "LK_" + suffix;
+      if (!s.path.text.empty() || s.path.source.line != string::npos)
+        emit(key, s.path.text, s.path.off, s.path.source, mbr);
+      if (bbl(app)) arguments("ARG_" + suffix, s.args);
     }
-    if (mbr) {
-      Values args = e.args;
-      if (psbbn) {
-        args.erase(std::remove_if(args.begin(), args.end(), [](const Value &a) {
-          return starts(lower(a.text), "-dev9=");
-        }), args.end());
-        args.push_back({"-dev9=NICHDD"});
-      }
-      arguments(boot + "_arg", args);
-    } else if (section.type == Group::Menu) arguments("arg" + item, e.args);
+    if (mbr) arguments(boot + "_arg", e.args);
+    else if (menu) arguments("arg" + item, e.args);
   }
-  size_t at = lines.size();
-  lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const Line &line) {
-    if (!match(line.key, app, section).part) return false;
-    if (at == lines.size()) at = &line - lines.data();
-    return true;
-  }), lines.end());
-  lines.insert(lines.begin() + at, block.begin(), block.end());
+  Lines result;
+  result.reserve(lines.size() + block.size());
+  bool inserted = false;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    if (!remove[i]) result.push_back(std::move(lines[i]));
+    else if (!inserted) {
+      result.insert(result.end(), std::make_move_iterator(block.begin()), std::make_move_iterator(block.end()));
+      inserted = true;
+    }
+  }
+  if (!inserted) result.insert(result.end(), std::make_move_iterator(block.begin()), std::make_move_iterator(block.end()));
+  lines = std::move(result);
 }
 } // namespace r3

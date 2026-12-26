@@ -553,3 +553,6 @@ hint.no=No
 hint.left=Left
 hint.right=Right
 hint.load=Load
+path_picker.path_too_long=Maximum path length in bytes
+menu_entries.limit=The menu supports up to 200 enabled items.
+editor.backup_left=Backup retained

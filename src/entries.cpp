@@ -116,11 +116,12 @@ void UI::paths(Entry &entry, Group group, bool modified) {
   int sel = 0;
   while (true) {
     Rows rows;
-    if (hasName) rows.emplace_back(t("menu_entries.edit_name"), entry.name);
+    if (hasName) rows.emplace_back(t("menu_entries.edit_name"), entry.name, "",
+                                   entry.nameOff || entry.disabled(app));
     for (auto &slot : slots) {
       string title = pathLabel(slot.path.text, perSlot ? slot.args : entry.args);
       if (irx) title = "E" + to_string(slot.index) + ": " + title;
-      rows.emplace_back(title, "", pathHelp(slot.path.text), slot.path.off);
+      rows.emplace_back(title, "", pathHelp(slot.path.text), entry.off || slot.path.off);
     }
     bool canAdd = int(slots.size()) < limit && std::none_of(slots.begin(), slots.end(), [&](const Slot &slot) {
       return exclusive(slot.path.text, false);
@@ -186,11 +187,15 @@ void UI::paths(Entry &entry, Group group, bool modified) {
         renumber(slots);
         sel = i + int(hasName);
       }
+      if (entry.off && (add || slots[i].path.text.empty()) && (perSlot || (group == Group::Menu && !fixed)))
+        entry.enableOnly(slots[i].index);
+      if (slots[i].path.text.empty()) slots[i].path.off = false;
       slots[i].path.text = *value;
       if (perSlot) slots[i].args = args;
       else entry.args = args;
     } else if (k == Triangle) {
-      slots[i].path.off = !slots[i].path.off;
+      if (entry.off) entry.enableOnly(slots[i].index);
+      else slots[i].path.off = !slots[i].path.off;
     } else if (k == Square && confirm(label("remove"), pathLabel(slots[i].path.text, perSlot ? slots[i].args : entry.args))) {
       slots.erase(slots.begin() + i);
       renumber(slots);
@@ -206,7 +211,8 @@ void UI::paths(Entry &entry, Group group, bool modified) {
 void UI::appendAutoRows(Rows &rows) const {
   const auto entries = doc.config.entries(app, {Group::Launch, bbl(app) ? "AUTO" : "Auto"});
   const auto &entry = entries.front();
-  if (bbl(app)) rows.emplace_back(t("menu_entries.name"), entry.name.empty() ? t("common.not_set") : entry.name);
+  if (bbl(app)) rows.emplace_back(t("menu_entries.name"), entry.name.empty() ? t("common.not_set") : entry.name,
+                                  "", entry.nameOff || entry.disabled(app));
   for (int i = 1; i <= (bbl(app) ? 10 : 3); ++i) {
     auto slot = std::find_if(entry.slots.begin(), entry.slots.end(), [i](const Slot &s) { return s.index == i; });
     if (slot == entry.slots.end()) {
@@ -249,6 +255,10 @@ void UI::editAuto(View &view, int &sel, Key key) {
       if (!value || value->empty()) return;
       if (conflicts(slots, index, *value, freeBoot(app)))
         return alert(t("path_picker.invalid_selection_title"), t("path_picker.exclusive_path_warning"));
+      if (slot.path.text.empty()) {
+        if (entry.off && bbl(app)) entry.enableOnly(index);
+        slot.path.off = false;
+      }
       slot.path.text = *value;
     }
     if (current == slots.end()) slots.push_back(slot);
@@ -259,10 +269,8 @@ void UI::editAuto(View &view, int &sel, Key key) {
           !confirm(label("remove"), view.rows[sel].title)) return;
       slots.erase(current);
     } else if (key == Triangle) {
-      if (entry.off) {
-        entry.off = false;
-        for (auto &s : slots) s.path.off = s.index != index;
-      } else current->path.off = !current->path.off;
+      if (entry.off) entry.enableOnly(index);
+      else current->path.off = !current->path.off;
     } else if (key == L1 || key == R1) {
       int delta = key == L1 ? -1 : 1;
       if (index + delta < 1 || index + delta > (bbl(app) ? 10 : 3)) return;
@@ -288,9 +296,9 @@ void UI::launches() {
       if (summary.empty() && !e.slots.empty())
         summary = pathLabel(e.slots.front().path.text, bbl(app) ? e.slots.front().args : e.args);
       if (summary.empty()) summary = t("common.empty");
-      rows.emplace_back(key == "auto" ? label("auto") + ": " + summary : summary, "", "", e.off);
+      rows.emplace_back(key == "auto" ? label("auto") + ": " + summary : summary, "", "", e.disabled(app));
       if (key != "auto") rows.back().icon = lower(key);
-      if (!e.slots.empty() || !e.name.empty()) rows.back().triangle = label(e.off ? "enable" : "disable");
+      if (!e.slots.empty() || !e.name.empty()) rows.back().triangle = label(e.disabled(app) ? "enable" : "disable");
       else if (app != App::MBR) rows.back().disabled = true;
     }
     bool mbr = app == App::MBR;
@@ -302,7 +310,7 @@ void UI::launches() {
     auto entries = doc.config.entries(app, section);
     auto &e = entries.front();
     if (k == OK) paths(e, Group::Launch);
-    else if (k == Triangle && !view.rows[sel].triangle.empty()) e.off = !e.off;
+    else if (k == Triangle && !view.rows[sel].triangle.empty()) e.toggle(app);
     else continue;
     if (entries != doc.config.entries(app, section)) doc.config.replace(app, section, entries);
   }
@@ -355,9 +363,13 @@ void UI::menus() {
       else if (name.empty()) name = t(e.slots.empty() ? "common.empty" : "common.name_not_defined");
       else if (e.slots.empty()) name = t("common.path_not_defined");
       rows.emplace_back(name, "",
-          e.slots.empty() ? "" : pathLabel(e.slots.front().path.text, e.args), e.off);
+          e.slots.empty() ? "" : pathLabel(e.slots.front().path.text, e.args), e.disabled(app));
     }
-    bool canAdd = !freeBoot(app) || entries.size() < 99;
+    const bool full = freeBoot(app) ? entries.size() >= 99 :
+        std::count_if(entries.begin(), entries.end(), [&](const Entry &e) {
+          return !e.disabled(app) && !e.name.empty();
+        }) >= 200;
+    bool canAdd = !full;
     bool changed = entries != original;
     Key k = entryMenu(Page::MenuEntries, {t("menu_entries.edit_menu_entries"), doc.path, std::move(rows)},
                       sel, 0, entries.size(), canAdd, changed);
@@ -375,9 +387,18 @@ void UI::menus() {
       renumber(entries);
     } else if (!entries.empty()) {
       auto &entry = entries[sel];
-      if (k == OK) menuEntry(entry, changed);
-      else if (k == Triangle) entry.off = !entry.off;
-      else if (k == Square && confirm(label("remove"), entry.name)) {
+      if (k == OK) {
+        const bool atLimit = !freeBoot(app) && full && (entry.disabled(app) || entry.name.empty());
+        menuEntry(entry, changed);
+        // Defining the first path or a missing name can also enable an item.
+        if (atLimit && !entry.disabled(app) && !entry.name.empty()) {
+          entry.off = true;
+          alert(t("menu_entries.limit"));
+        }
+      } else if (k == Triangle) {
+        if (entry.disabled(app) && !freeBoot(app) && full) alert(t("menu_entries.limit"));
+        else entry.toggle(app);
+      } else if (k == Square && confirm(label("remove"), entry.name)) {
         entries.erase(entries.begin() + sel);
         renumber(entries);
       } else if (k == L1 || k == R1) {

@@ -1,5 +1,6 @@
 # R3CONFIGURATOR startup configuration
 
+# [Global]
 # Video mode: auto | ntsc | pal | 480p
 video_mode = auto
 
@@ -15,10 +16,7 @@ default_language = en
 # On-screen keyboard layout: qwerty | dvorak | qwertz | azerty | abnt | abc
 keyboard_layout = qwerty
 
-# Scene transition: cut | slide | cross_dissolve | whip_pan | zoom | flip_horizontal | flip_vertical
-scene_transition = cut
-scene_transition_frames = 10
-
+# [App visibility]
 # Main page visibility: set to 1 to show, 0 to hide.
 show_freemcboot = 1
 show_freehddboot = 1
@@ -28,6 +26,12 @@ show_hosdmenu = 1
 show_ps2bbl = 1
 show_psxbbl = 1
 
+# [Scene transitions]
+# Scene transition: cut | slide | cross_dissolve | whip_pan | zoom | flip_horizontal | flip_vertical
+scene_transition = cut
+scene_transition_frames = 10
+
+# [Colors]
 # UI colors (RRGGBB format only)
 cross = 606060
 square = 606060
