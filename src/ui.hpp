@@ -17,7 +17,6 @@ private:
   Config settings;
   std::map<string, string> strings;
   string language;
-  bool custom = false;
   App app = App::Settings;
   Document doc;
   bool saving = false;

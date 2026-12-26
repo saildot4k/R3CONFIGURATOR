@@ -207,8 +207,12 @@ const char *const headings[] = {
 
 struct Order {
   Heading group;
-  int item = 0, slot = 0, part = 0;
+  int item = 0, slot = 0;
+  Part part = Unknown;
   bool operator<(const Order &o) const {
+    // Menu arguments follow all paths. BBL arguments follow their own slot.
+    if (group == Items && o.group == Items)
+      return std::tie(item, part, slot) < std::tie(o.item, o.part, o.slot);
     return std::tie(group, item, slot, part) < std::tie(o.group, o.item, o.slot, o.part);
   }
 };
@@ -244,15 +248,15 @@ struct Layout {
         else if (i == 1) group = CustomMenu;
         else if (i == 2) group = Disc;
         else if (i == 3) group = Auto;
-        return {group, 0, position};
+        return {group, 0, position, field.kind == Path ? File : Unknown};
       }
     }
     if (bbl(app)) {
       auto irx = match(key, app, {Group::IRX});
-      if (irx.part) return {Modules, irx.slot};
+      if (irx.part) return {Modules, irx.slot, 0, irx.part};
     } else if (app != App::Settings && app != App::MBR) {
       auto m = match(key, app, {Group::Menu});
-      if (m.part) return {Items, m.entry, m.part, m.slot};
+      if (m.part) return {Items, m.entry, m.slot, m.part};
     }
     for (size_t i = 0; i < buttons.size(); ++i) {
       auto m = match(key, app, {Group::Launch, buttons[i]});
@@ -362,6 +366,20 @@ string Config::organized() const {
       output.lines.push_back({{}, {}, 0, headings[group]});
     }
     for (size_t i = record.first; i <= record.last; ++i) append(i);
+    // Use the target launcher's path syntax even for hand-edited files.
+    // Other arguments are opaque strings passed through to the launched ELF.
+    if (supportsXfrom(target)) {
+      auto &line = output.lines.back();
+      if (record.order.part == File) {
+        string path = line.value;
+        normalizeXfrom(path);
+        line.update(path, line.hashes);
+      } else if (record.order.part == Arg && target != App::PSX && starts(line.value, "-dkwdrv=")) {
+        string path = line.value.substr(8);
+        normalizeXfrom(path);
+        line.update("-dkwdrv=" + path, line.hashes);
+      }
+    }
     previous = &record;
   }
   while (first < lines.size()) append(first++);

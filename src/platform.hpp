@@ -1,10 +1,36 @@
 #pragma once
 #include "config.hpp"
+#include <algorithm>
 
 namespace r3 {
 enum class Read { Ok, Missing, Error };
 struct File { string name; bool dir; };
 struct Platform { string cwd; bool psx, hdd; };
+
+// These aliases describe the ELF launch path only. Each launcher has its
+// own rules for device names in the files we edit.
+inline string workingDirectory(string cwd) {
+  std::replace(cwd.begin(), cwd.end(), '\\', '/');
+  auto sep = cwd.find_last_of("/:");
+  if (sep == string::npos) return {};
+  cwd.resize(sep + 1);
+  normalizeXfrom(cwd);
+  auto colon = cwd.find(':');
+  if (colon == string::npos) return cwd;
+  string device = cwd.substr(0, colon);
+  if (device == "mass" || device == "usb") device = "usb0";
+  else if (device.size() == 5 && starts(device, "mass") && device[4] >= '0' && device[4] <= '9')
+    device.replace(0, 4, "usb");
+  else if (device == "mx4sio0" || device == "mx4sio1" || device == "massX" || device == "massx")
+    device = "mx4sio";
+  else if (device == "ata") device = "ata0";
+  if (cwd.back() == ':') cwd += '/';
+  if ((starts(device, "usb") || starts(device, "ata") || device == "mx4sio") && cwd[colon + 1] != '/')
+    cwd.insert(colon + 1, "/");
+  cwd.replace(0, colon, device);
+  return cwd;
+}
+
 Platform startup(const string &elf);
 bool cardPresent(int slot);
 bool list(const string &path, vector<File> &files);

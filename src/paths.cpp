@@ -67,7 +67,7 @@ Input UI::browse(const string &extension, const string &root) {
       if (card0) roots.push_back("mmce0:/");
       if (card1) roots.push_back("mmce1:/");
       roots.push_back("mx4sio:/");
-      if (platform.psx) roots.push_back("xfrom:/");
+      if (platform.psx && supportsXfrom(app)) roots.push_back("xfrom:/");
       if (platform.hdd) roots.insert(roots.end(), {"ata0:/", "ata1:/", "hdd1:"});
     }
     if (platform.hdd) roots.push_back("hdd0:");
@@ -159,6 +159,7 @@ Input UI::path(const string &current, Group group, Values &args, bool special) {
   if (i == 0) return browse(irx ? ".irx" : ".elf");
   if (i == 1) {
     auto typed = input(t("path_picker.enter_path_prompt"), current, 255, InputMode::Path);
+    if (typed && supportsXfrom(app)) normalizeXfrom(*typed);
     if (typed && irx && !ends(*typed, ".irx")) {
       alert(t("path_picker.irx_extension_required"));
       return {};

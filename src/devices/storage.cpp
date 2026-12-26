@@ -31,7 +31,7 @@ string massRoot(string device) {
   device_init_load_modules(type == "ata" ? "hdd" : type.c_str());
   for (int attempt = 0; attempt < 20; ++attempt) {
     int found = 0;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 10; ++i) {
       string root = "mass" + to_string(i) + ":/";
       if (!directory(root)) continue;
       const char *driver = devices_get_bdm_driver(root.c_str());
@@ -71,8 +71,9 @@ struct Access {
       path = "pfs0:" + string(starts(rest, "/") ? "" : "/") + rest;
     } else {
       if (starts(device, "mmce") && device_init_load_modules("mmce") < 0) return;
-      if (device == "xfrom" && device_init_load_modules("xfrom") < 0) return;
       path = logical;
+      normalizeXfrom(path);
+      if (starts(path, "xfrom:") && device_init_load_modules("xfrom") < 0) path.clear();
     }
   }
   ~Access() { if (mounted) fileXioUmount("pfs0:"); }
@@ -196,39 +197,6 @@ Platform startup(const string &elf) {
     fileXioRead(rom, version, 4);
     fileXioClose(rom);
   }
-  Platform result{"", all || IsDESRMachine(), all || std::atoi(version) < 220};
-  string path = elf;
-  std::replace(path.begin(), path.end(), '\\', '/');
-  if (starts(path, "mass")) {
-    device_init_load_modules("usb");
-    if (result.hdd) device_init_load_modules("hdd");
-    device_init_load_modules("mx4sio");
-    string tail = path.substr(path.find(':') + 1);
-    if (!starts(tail, "/")) tail = "/" + tail;
-    // Locate the ELF again after reset and remember its logical driver.
-    bool found = false;
-    for (int attempt = 0; attempt < 20 && !found; ++attempt) {
-      int usb = 0, ata = 0;
-      for (int i = 0; i < 8; ++i) {
-        string root = "mass" + to_string(i) + ":";
-        if (!directory(root + "/")) continue;
-        auto driver = devices_get_bdm_driver((root + "/").c_str());
-        string type = driver ? driver : "usb";
-        string logical = type == "ata" ? "ata" + to_string(ata++) :
-                         type == "mx4sio" ? type : "usb" + to_string(usb++);
-        int fd = fileXioOpen((root + tail).c_str(), FIO_O_RDONLY, 0);
-        if (fd < 0) continue;
-        fileXioClose(fd);
-        path = logical + ":" + tail;
-        found = true;
-        break;
-      }
-      if (!found) usleep(100000);
-    }
-  }
-  auto sep = path.find_last_of("/:");
-  if (sep != string::npos) result.cwd = path.substr(0, sep + 1);
-  if (!result.cwd.empty() && result.cwd.back() == ':') result.cwd += '/';
-  return result;
+  return {workingDirectory(elf), all || IsDESRMachine(), all || std::atoi(version) < 220};
 }
 } // namespace r3

@@ -711,6 +711,95 @@ void interface() {
   }
 }
 
+void workingDirectoryAliases() {
+  assert(workingDirectory("mass:APP.ELF") == "usb0:/");
+  assert(workingDirectory("mass:apps/R3/APP.ELF") == "usb0:/apps/R3/");
+  assert(workingDirectory("usb:\\apps\\APP.ELF") == "usb0:/apps/");
+  assert(workingDirectory("mass10:/APP.ELF") == "mass10:/");
+  assert(workingDirectory("mx4sio2:/APP.ELF") == "mx4sio2:/");
+  assert(workingDirectory("hdd0:__sysconf:pfs:APP.ELF") == "hdd0:__sysconf:pfs:/");
+  assert(workingDirectory("xfrom0:APP.ELF") == "xfrom:/");
+  assert(workingDirectory("xfrom:/APP.ELF") == "xfrom:/");
+  assert(workingDirectory("xfrom1:/apps/APP.ELF") == "xfrom1:/apps/");
+  assert(workingDirectory("hdd0:__sysconf:pfs:/apps/APP.ELF") == "hdd0:__sysconf:pfs:/apps/");
+  auto check = [](const string &device, const string &expected) {
+    const string cwd = workingDirectory(device + "/apps/R3/APP.ELF");
+    assert(cwd == expected + "/apps/R3/");
+    const string file = cwd + "r3configurator.cnf";
+    assert(locations(App::Settings, cwd, true, true).front() == file);
+    disk.clear();
+    views.clear();
+    disk[file] = "video_mode=pal\ncustom_path=" + device + "/BOOT.ELF\n";
+    presses = {Square, Down, Right, Start, OK, Back, Back, OK};
+    UI({cwd, true, true}).run();
+    assert(presses.empty() && views.at(1).rows.at(0).value == "PAL");
+    assert(views.at(1).rows.at(1).value == "2000 ms");
+    assert(disk.size() == 1);
+    auto saved = Config::parse(disk.at(file));
+    assert(saved.get("video_mode_delay") == "2100");
+    assert(saved.get("custom_path") == device + "/BOOT.ELF");
+
+    // Launch paths in edited files follow the launcher's own conventions.
+    const string value = device + "/BOOT.ELF";
+    auto config = Config::parse("LK_AUTO_E1=" + value + "\n", App::PS2BBL);
+    assert(Config::parse(config.organized()).get("LK_AUTO_E1") == value);
+  };
+  for (const auto &device : Strings{"xfrom:", "xfrom0:"}) check(device, "xfrom:");
+  for (const auto &device : Strings{"mx4sio:", "mx4sio0:", "mx4sio1:", "massX:", "massx:"})
+    check(device, "mx4sio:");
+  check("ata:", "ata0:");
+  check("ata0:", "ata0:");
+  check("ata1:", "ata1:");
+  check("mass:", "usb0:");
+  for (int unit = 0; unit <= 9; ++unit) {
+    string suffix = std::to_string(unit) + ":";
+    check("mass" + suffix, "usb" + suffix);
+  }
+}
+
+void xfromLaunchPaths() {
+  auto save = [](App app, const string &input) {
+    const string file = "mc0:/test.cnf";
+    disk.clear();
+    disk[file] = input;
+    Document doc;
+    assert(doc.open(app, file) && !doc.changed());
+    assert(doc.save().empty() && disk.at(file) == input);
+    doc.config.set("custom_path", "xfrom0:/untouched");
+    assert(doc.save().empty() && !doc.changed());
+    assert(doc.config.get("custom_path") == "xfrom0:/untouched");
+    assert(doc.config.organized() == disk.at(file));
+    return disk.at(file);
+  };
+  for (App app : {App::OSD, App::HOSD}) {
+    auto saved = save(app, "name_OSDSYS_ITEM_1=xfrom0:/label\n"
+                           "path1_OSDSYS_ITEM_1 = xfrom0:/My App.ELF\n"
+                           "# path2_OSDSYS_ITEM_1=xfrom0:/backup.elf\n"
+                           "arg_OSDSYS_ITEM_1=xfrom0:/literal\n"
+                           "path_DKWDRV_ELF=xfrom0:/DKWDRV.ELF\n"
+                           "path_DVDPLAYER_ELF=xfrom:/dvd.elf\npath_ESR_ELF=xfrom0:/esr.elf\n");
+    assert(saved.find("name_OSDSYS_ITEM_1=xfrom0:/label") != string::npos);
+    assert(saved.find("path1_OSDSYS_ITEM_1 = xfrom:/My App.ELF") != string::npos);
+    assert(saved.find("# path2_OSDSYS_ITEM_1=xfrom:/backup.elf") != string::npos);
+    assert(saved.find("arg_OSDSYS_ITEM_1=xfrom0:/literal") != string::npos);
+    assert(saved.find("path_DKWDRV_ELF=xfrom:/DKWDRV.ELF") != string::npos);
+    assert(saved.find("path_DVDPLAYER_ELF=xfrom:/dvd.elf\npath_ESR_ELF=xfrom:/esr.elf") != string::npos);
+  }
+  auto mbr = save(App::MBR, "boot_auto=xfrom0:/first.elf\nboot_auto=xfrom1:/second.elf\n"
+                            "boot_start=cdrom\nboot_start_arg=-dkwdrv=xfrom0:/D.ELF\n"
+                            "dvd_player_path=xfrom0:/dvd.elf\ndvd_esr_path=xfrom0:/esr.elf\n");
+  assert(mbr.find("boot_auto=xfrom:/first.elf\nboot_auto=xfrom1:/second.elf") != string::npos);
+  assert(mbr.find("boot_start_arg=-dkwdrv=xfrom:/D.ELF") != string::npos);
+  assert(mbr.find("dvd_player_path=xfrom:/dvd.elf\ndvd_esr_path=xfrom:/esr.elf") != string::npos);
+  auto psx = save(App::PSX, "lk_auto_e1=xfrom0:/boot.elf\nLK_R1_E1=xfrom0:/app.elf\n"
+                            "ARG_R1_E1=xfrom0:/literal\nLOAD_IRX_E1=xfrom0:/mod.irx\n");
+  assert(psx.find("lk_auto_e1=xfrom:/boot.elf") != string::npos);
+  assert(psx.find("LK_R1_E1=xfrom:/app.elf\nARG_R1_E1=xfrom0:/literal") != string::npos);
+  assert(psx.find("LOAD_IRX_E1=xfrom:/mod.irx") != string::npos);
+  for (App app : {App::PS2BBL, App::FreeMC, App::FreeHD})
+    assert(save(app, "LK_R1_E1=xfrom0:/app.elf\n").find("LK_R1_E1=xfrom0:/app.elf") != string::npos);
+}
+
 void videoSettings() {
   assert(videoDelayMs("") == 2000 && videoDelayMs("bad") == 2000);
   assert(videoDelayMs("0") == 0 && videoDelayMs("1250") == 1250);
@@ -919,6 +1008,21 @@ void resetPopups() {
     if (colors) assert(saved.get("cross") == "365172" && saved.get("circle") == "933624");
     else assert(saved.get("OSDSYS_menu_x") == "430" && saved.get("OSDSYS_enter_x") == "-1");
   }
+}
+
+void mainLanguage() {
+  disk.clear();
+  views.clear();
+  const string file = "mc0:/r3configurator.cnf";
+  disk[file] = "default_language=en\n";
+  presses = {L1, R1, Square, Down, Down, Down, Right, Start, OK, Back, Back, OK};
+  UI({"mc0:/", true, true}).run();
+  assert(presses.empty());
+  for (int i = 0; i < 3; ++i)
+    assert(views[i].page == Page::Main && views[i].hints.square == "Settings");
+  assert(Config::parse(disk.at(file)).get("default_language") == "de");
+  const auto &main = views[views.size() - 2];
+  assert(main.page == Page::Main && main.hints.square == "Einstellungen");
 }
 
 void overlays() {
@@ -1211,11 +1315,14 @@ int main() {
   r3::pathlessNames();
   r3::editorSaves();
   r3::interface();
+  r3::workingDirectoryAliases();
+  r3::xfromLaunchPaths();
   r3::videoSettings();
   r3::deviceChoices();
   r3::launchLists();
   r3::navigation();
   r3::resetPopups();
+  r3::mainLanguage();
   r3::overlays();
   r3::discLaunchers();
   r3::dvdPaths();

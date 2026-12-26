@@ -11,6 +11,10 @@ using Strings = vector<string>;
 string trim(const string &s);
 string lower(string s);
 bool starts(const string &s, const string &prefix);
+// DESR loaders may include the unit number in argv[0]. Both refer to unit zero.
+inline void normalizeXfrom(string &path) {
+  if (starts(path, "xfrom0:")) path.erase(5, 1);
+}
 bool truth(const string &s);
 string titleId(const string &input);
 constexpr int defaultVideoDelayMs = 2000;
@@ -29,6 +33,7 @@ extern const Strings keyboardLayouts;
 
 bool freeBoot(App app);
 bool bbl(App app);
+bool supportsXfrom(App app);
 Strings locations(App app, const string &cwd, bool psx, bool hdd);
 Strings hotkeys(App app);
 

@@ -6,6 +6,9 @@ const Strings keyboardLayouts = {"qwerty", "dvorak", "qwertz", "azerty", "abnt",
 
 bool freeBoot(App app) { return app == App::FreeMC || app == App::FreeHD; }
 bool bbl(App app) { return app == App::PS2BBL || app == App::PSX; }
+bool supportsXfrom(App app) {
+  return app == App::OSD || app == App::HOSD || app == App::MBR || app == App::PSX;
+}
 
 Strings locations(App app, const string &cwd, bool psx, bool hdd) {
   Strings paths;

@@ -39,8 +39,7 @@ void UI::translate(string code) {
   merge(languageData("en"));
   if (language != "en") merge(languageData(language));
   string overrideText;
-  custom = readFile(platform.cwd + "strings.lang", overrideText) == Read::Ok;
-  if (custom) merge(overrideText);
+  if (readFile(platform.cwd + "strings.lang", overrideText) == Read::Ok) merge(overrideText);
 }
 
 void UI::apply(const Config &config) {
@@ -221,9 +220,6 @@ void UI::run() {
       Key reply;
       do { reply = waitKey(exit, sel); } while (reply != OK && reply != Back);
       if (reply == OK) return;
-    } else if (!custom && (k == L1 || k == R1)) {
-      int i = std::find(languages.begin(), languages.end(), language) - languages.begin();
-      translate(languages[wrap(i + (k == R1 ? 1 : -1), languages.size())]);
     } else if (k == Triangle) {
       View credits{main.title, main.subtitle, std::move(main.rows),
                    {{}, {}, {}, t("main.main_credits"), label("cancel")}, Scene::Credits, background(app)};
