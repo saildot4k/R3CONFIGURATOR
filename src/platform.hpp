@@ -1,0 +1,86 @@
+#pragma once
+#include "config.hpp"
+
+namespace r3 {
+enum class Read { Ok, Missing, Error };
+struct File { string name; bool dir; };
+struct Platform { string cwd; bool psx, hdd; };
+Platform startup(const string &elf);
+bool cardPresent(int slot);
+bool list(const string &path, vector<File> &files);
+Read readFile(const string &path, string &data, int limit = 128 * 1024);
+bool writeFile(const string &path, const string &data, bool create);
+void removeBackup(const string &path);
+
+struct Document {
+  string path, original;
+  bool exists = false;
+  Config config;
+  bool open(App app, const string &file);
+  bool changed() const;
+  string save();
+};
+
+enum Key { None, Up, Down, Left, Right, OK, Back, Square, Triangle, Start, Select, L1, R1, L2, R2, L3, R3 };
+enum class Scene { List, Main, Editor, Keyboard, Dialog, Credits, Exit };
+// Several pages share both a layout and a translated heading.
+enum class Page {
+  Default, Main, ConfigDevice, ConfigFile, Categories, Fields,
+  LaunchKeys, MenuEntries, InsertEntry, MenuEntry, SlotOptions,
+  Paths, PathPicker, Arguments, ArgumentPicker, Browser,
+  GameTitles, VideoMode, Compatibility, SaveDialog
+};
+struct Hints {
+  string cross = {}, square = {}, start = {}, triangle = {}, circle = {};
+  string l1 = {}, select = {}, r1 = {};
+};
+struct Row {
+  string title;
+  string value = {}, help = {};
+  bool disabled = false;
+  int logo = -1, swatch = -1, digit = -1;
+  string icon = {};
+  string triangle = {};
+  bool actionable = false, insert = false, testTransition = false;
+  Row(const char *title) : title(title) {}
+  Row(string title, string value = {}, string help = {}, bool disabled = false)
+      : title(std::move(title)), value(std::move(value)), help(std::move(help)), disabled(disabled) {}
+};
+using Rows = vector<Row>;
+struct Popup {
+  Key anchor = None;
+  string title;
+  Rows rows;
+  int selected = 0;
+  Hints hints;
+  bool glyphs = false;
+};
+struct View {
+  string title, subtitle;
+  Rows rows;
+  Hints hints = {};
+  Scene scene = Scene::List;
+  int background = -1;
+  Strings keyboard = {};
+  int column = 0;
+  size_t cursor = 0;
+  Strings credits = {};
+  string prompt = {};
+  string summary = {};
+  Popup popup = {};
+  Page page = Page::Default;
+
+  bool hasPopup() const { return scene == Scene::Credits || popup.anchor != None; }
+  bool closesPopup(Key key) const {
+    if (!hasPopup()) return false;
+    if (key == Back) return true;
+    if (scene == Scene::Credits) return key == Triangle;
+    if (popup.glyphs) return key == Select;
+    return key == OK || key == popup.anchor;
+  }
+};
+void configure(const Config &settings, const string &cwd);
+Key waitKey(const View &view, int selection);
+void loading(const string &message);
+string languageData(const string &code);
+} // namespace r3

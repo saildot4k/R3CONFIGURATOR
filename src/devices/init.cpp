@@ -181,6 +181,7 @@ int device_init(void) {
 
   // Initialize basic modules
   int r = init_modules(Device_Basic);
+  if (r < 0) return r;
 
   // The remote is optional. Only bind librm after its RPC server is loaded.
   bool remoteReady = false;
@@ -191,8 +192,7 @@ int device_init(void) {
   }
 
   // Initialize device services
-  fileXioInit();
-  mc_init();
+  if (fileXioInit() < 0 || mc_init() < 0) return -1;
   pad_init(remoteReady);
 
   return r;

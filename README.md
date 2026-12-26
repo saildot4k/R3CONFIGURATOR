@@ -1,199 +1,126 @@
-![logo](https://raw.githubusercontent.com/saildot4k/R3CONFIGURATOR/refs/heads/v1.3.X/res/title.png)
+![R3Configurator](res/title.png)
 
-A PlayStation 2 GUI application for editing config files for:  
-- FMCB, FHDB 
-- OSDMenu, OSDMenu MBR, HOSDMenu  
-- PS2BBL Extended and PSXBBL Extended.
-
-**This application is based on [Enceladus](https://github.com/DanielSant0s/Enceladus)** by Daniel Santos.  
-Enceladus provides the Lua bindings, graphics, system, and I/O APIs.  
-See the [Enceladus repository](https://github.com/DanielSant0s/Enceladus) for the full project, documentation, and thanks.  
-Forked from [OSDMenu Configurator](https://github.com/pcm720/OSDMenu-Configurator) by @pcm720 to add the other configurators and simpler UX
-
-## Usage
-
-Choose `Free McBoot`, `Free HDBoot`, `OSDMenu`, `HOSDMenu`, `OSDMenu MBR`, `PS2BBL`, `PSXBBL`, and open the corresponding config.
-
-- [OSDMenu repository](https://github.com/pcm720/OSDMenu) for usage and installation.
-
-- [PS2BBL Extended repository](https://github.com/saildot4k/PlayStation2-Basic-BootLoader-Extended) for usage and installation.
-
-- Hold __SELECT__ while booting to force all devices/choices to be shown. Your configuration file is still applied for hiding/showing apps to configure.
-
-
-<details>
-
-<summary>Config Lookup order for each application</summary>
-
-## Config lookup order for each application
-
-These are the orders and files that each app looks for when loading. First found file is used by each app.  
-R3CONFIGURATOR will let you search for and edit any of these config file paths.
-
-### FreeMcBoot (`FREEMCB.CNF`)
-
--  `mass:/FREEMCB.CNF` -> `mc0:/SYS-CONF/FREEMCB.CNF` -> `mc1:/SYS-CONF/FREEMCB.CNF`
-
-### Free HDBoot (`FREEHDB.CNF`)
-
-- `mass:/FREEHDB.CNF` -> `hdd0:__sysconf/FMCB/FREEHDB.CNF` -> `mc0:/SYS-CONF/FREEHDB.CNF` -> `mc1:/SYS-CONF/FREEHDB.CNF`
-
-### OSDMenu (`OSDMENU.CNF`, `OSDGSM.CSM`)
-
-- `mc0:/SYS-CONF/OSDMENU.CNF` -> `mc1:/SYS-CONF/OSDMENU.CNF`
-- `xfrom:/osdmenu/OSDMENU.CNF`
-
-- `mc0:/SYS-CONF/OSDGSM.CNF` -> `mc1:/SYS-CONF/OSDGSM.CNF`
-
-### HOSDMenu (`OSDMENU.CNF, OSDGSM.CNF`)
-
-- `hdd0:__sysconf:pfs:/osdmenu/OSDMENU.CNF`
-
-- `hdd0:__sysconf:pfs:/osdmenu/OSDGSM.CNF`
-
-### OSDMenu MBR (`OSDMBR.CNF`, `OSDGSM.CNF`)
-
-- `hdd0:__sysconf:pfs:osdmenu/OSDMBR.CNF`
-- `xfrom:/osdmenu/OSDMBR.CNF` (PSX)
-
-- `hdd0:__sysconf:pfs:osdmenu/OSDGSM.CNF`
-- `xfrom:/osdmenu/OSDGSM.CNF` (PSX)
-
-### PS2BBL/PSXBBL Extended (`PS2BBL.INI` / `CONFIG.INI`)
-
-1. `CONFIG.INI` (CWD: Current Working Directory)
-2. __device PS2BBL launched from__ `device:/PS2BBL/CONFIG.INI`
-3. __if launched from HDD__ `hdd0:__sysconf:pfs:/PS2BBL/CONFIG.INI`, `hdd1:__sysconf:pfs:/PS2BBL/CONFIG.INI`
-4. `mc?:/SYS-CONF/PSXBBL.INI` (PSX DESR only; skipped on PS2 hardware)
-5. `mc?:/SYS-CONF/PS2BBL.INI`
-
-
-## Config types
-
-- FREEMCB.CNF -  Free McBoot global, autolaunch and hotkeys
-
-- FREEHDB.CNF -  Free HDBoot global, autolaunch and hotkeys
-
-- [`OSDMENU.CNF`](https://github.com/pcm720/OSDMenu/blob/main/patcher/README.md#osdmenucnf) — OSDMenu/HOSDMenu global options and menu entries (including names, paths and arguments).
-
-- [`OSDMBR.CNF`](https://github.com/pcm720/OSDMenu/blob/main/mbr/README.md) — OSDMenu MBR options
-
-- [`OSDGSM.CNF`](https://github.com/pcm720/OSDMenu/blob/main/utils/loader/README.md#eGSM) — eGSM options with default settings and per–title ID overrides
-
-- [PS2BBL Extended repository](https://github.com/saildot4k/PlayStation2-Basic-BootLoader-Extended)
-
-The config is saved to the same location the config was loaded from
-
-</details>
-
-<details>
-
-<summary> Running and r3configurator.cnf</summary>
+R3Configurator edits PlayStation 2 boot and menu settings on the console. The native C++17 application uses PS2SDK for system services, fileXio and libmc for storage, libpad and librm for input, and gsKit, FreeType and libpng for the interface.
 
 ## Running
 
-Run the ELF from your preferred method.  
-The app’s working directory (CWD) is where the ELF is launched from (e.g. `mass0:/`, `mc0:/`, `mmce0:/`).
+Launch `r3configurator.elf` from your preferred loader. The executable contains the UI, translations, font, graphics and IOP modules. The SAS icon files and `title.cfg` are optional for standalone use.
 
-- With `EMBED_VFS`: the built-in script bundle is used; you can still override strings and font from CWD (see below).
-- Without `EMBED_VFS`: place the `scripts/` directory (and optionally `res/` if not embedded) and the ELF so that paths like `scripts/ui.lua`, `scripts/lang/strings_en.lua`, and `scripts/font/font.ttf` are available from CWD
+R3Configurator reads `r3configurator.cnf` next to the ELF before showing the splash. When the selected mode differs from the console's native PAL or NTSC mode, the screen stays black for two seconds by default to let the display synchronize. The logo then remains visible for at least two seconds in every video mode. Asset loading counts toward those two seconds. The main menu appears directly after the logo.
 
-The automated build comes with `EMBED_VFS` flag set, so all scripts are already embedded.
+Hold **SELECT** from launch until the splash appears to expose PSX and HDD choices regardless of ROM detection. The `show_*` settings still apply.
 
-## Startup Configuration (CWD)
+On the main screen, **Square** opens Settings, **Triangle** shows Credits and **Circle** opens the exit prompt. To edit eGSM, open **OSDMenu**, **HOSDMenu** or **OSDMenu MBR** and choose **OSDGSM.CNF**.
 
-R3Configurator can configure itself and apply changes immediatly. `r3configurator.cnf` will be saved in CWD of `r3configurator.elf`
+Choose an application, then a device and file if prompted. Empty memory card slots are hidden. When only one device is available, the editor skips the device list. If the file is missing, R3Configurator opens defaults in memory. **START** saves to the selected location and creates the directory if needed. Backing out with unsaved changes offers Save, Discard and Cancel.
 
-### Supported keys
+| Application | Files and locations |
+| --- | --- |
+| FreeMCBoot | `FREEMCB.CNF` on USB or in `mc0:/SYS-CONF/` or `mc1:/SYS-CONF/` |
+| FreeHDBoot | `FREEHDB.CNF` on USB, either card or `hdd0:__sysconf:pfs:/FMCB/` |
+| OSDMenu | `OSDMENU.CNF` in either card's `SYS-CONF` or `xfrom:/osdmenu/` |
+| HOSDMenu | `hdd0:__sysconf:pfs:/osdmenu/OSDMENU.CNF` |
+| OSDMenu MBR | `OSDMBR.CNF` in the HDD or XFROM `osdmenu` directory |
+| PS2BBL / PSXBBL Extended | `PS2BBL.INI` or `PSXBBL.INI` on memory cards, `CONFIG.INI` under `PS2BBL/` on other devices. Choose **Browse CONFIG.INI (CWD)** to browse the selected device. Press **Square** in a directory to create `CONFIG.INI` there. |
+| eGSM | `OSDGSM.CNF` on a memory card, HDD or XFROM. Edit defaults and per-title overrides. |
+| Settings | `r3configurator.cnf` beside the executable |
 
-- `video_mode`:
-  - `auto`, `ntsc`, `pal`, `480p`
-- `swap_buttons`:
-  - `0`/`1` (also accepts `false`/`true`, `no`/`yes`, `off`/`on`)
-- `default_language`:
-  - language code loaded from `scripts/lang/strings_<code>.lua` (example: `en`, `pt`, `es`)
-- Main page visibility toggles (`0`/`1`):
-  - `show_freemcboot`
-  - `show_freehddboot`
-  - `show_osdmenu`
-  - `show_osdmenu_mbr`
-  - `show_hosdmenu`
-  - `show_ps2bbl`
-  - `show_psxbbl`
-- UI color keys (`RRGGBB` format only):
-  - `cross`, `square`, `triangle`, `circle`
-  - `selected`, `selected_dim`, `unselected`, `dim`, `background`
+In OSDMenu and HOSDMenu, **OSD custom menu options → Browser launcher** controls whether the Browser can launch SAS applications and ELF files. It defaults to On.
 
-</details>
+The last two rows of **Disc and application launch modifiers** set the DVD Player and ESR launcher ELF paths. [OSDMenu and HOSDMenu](https://github.com/pcm720/OSDMenu/blob/main/patcher/README.md#osdmenucnf) use them for `dvd` entries and discs opened in the Browser. [OSDMenu MBR](https://github.com/pcm720/OSDMenu/blob/main/mbr/README.md) uses them for its `dvd` handler. Press **Triangle** on a configured path to remove the override.
 
-<details>
+The first native build should be tested on copies of your files. The editor checks the original contents again before writing and verifies the saved bytes. On updates it first writes a verified `.r3bak` copy beside the original. Leave space for both files. If recovery fails or a backup already exists, inspect both files before renaming or removing the backup. Saves are limited to 128 KiB and 4096 newline characters.
 
-<summary> Language and font overrides</summary>
+## Controls
 
-## Language and font overrides
+| Input | Action |
+| --- | --- |
+| D-pad up / down | Navigate |
+| Cross / Circle | Confirm / back, reversible in Settings |
+| Left / right | Change an option |
+| Left stick | Tilt the background logo |
+| Right stick left / right | Rotate the logo counterclockwise / clockwise up to 180°. Release to return upright. |
+| Right stick up / down | Zoom the background logo out / in |
+| L1 / R1 | Cycle languages on the main screen, move list items or adjust numbers by 10 steps |
+| L2 / R2 | Adjust numbers by 100 steps |
+| Triangle | Reset an option, choose a layout or color preset, or enable and disable an entry |
+| Square | Open the list of actions for an entry |
+| SELECT | Insert a list item |
+| START | Save changes in the editor or finish typing |
 
-You can override the built-in strings and font by placing files in the **current working directory** (the directory from which the ELF is run).
+Both sticks use a 10% inner deadzone and a 10% outer deadzone in every direction. Input scales linearly from zero at 10% of travel to full strength at 90%.
 
-### strings.lua
+In FreeMCBoot, FreeHDBoot and BBL, **Auto boot** contains the timer and automatic launch slots. **Launch Keys** lists the 16 controller buttons. Select a slot to edit its path and, for BBL, its arguments. BBL’s **Global** settings include **Edit IRX entries**. Menu entries and MBR boot buttons share arguments across paths. The browser supports memory cards, USB, MMCE, MX4SIO, ATA, APA/PFS and PSX XFROM where applicable. It can insert wildcard paths and PATINFO references. Manual entry is also available.
 
-- If a file named `strings.lua` exists in CWD, it is loaded **instead of** `scripts/lang/strings_XX.lua`
-- It must return a table with the same structure as the lang files (see `scripts/lang/strings_en.lua` for keys and layout). This allows fully custom UI text without modifying the `scripts/lang/` tree
-- When this override is active, **L1/R1 language cycling is disabled** (the app does not scan `scripts/lang/` for other languages)
+In OSDMenu or HOSDMenu, open **Edit menu entries**, select an entry and choose **Paths**. In OSDMenu MBR, open **Autoboot and launch keys** and select a key. Press **Cross** to insert the first path or edit the selected path. To add a fallback where supported, press **Square** and choose **Insert**.
 
-### font.ttf
+Choose **DVD Player / ESR** directly below **Launch disc with overrides** to launch the DVD Player or ESR. The editor displays readable names and saves the corresponding commands, for example `path1_OSDSYS_ITEM_1 = dvd` or `boot_start = dvd`. The optional player and ESR paths are configured separately under **Disc and application launch modifiers**.
 
-- If a file named **`font.ttf`** exists in CWD, it is used as the UI font
-- If not, the app falls back to **`scripts/font/font.ttf`** (either on the filesystem or from the embedded VFS when using `EMBED_VFS=ON`)
+Press **Cross** on a number or color to edit individual digits. Use left and right to select a digit, up and down to change it, and **Square** to switch color channels. **Cross** confirms and **Circle** cancels.
 
-## Translations
+On the keyboard, **Triangle** switches between normal and shifted keys, **Square** erases, and **L1/R1** move the cursor. **SELECT** opens the glyph list for OSD cursor text, delimiters and menu entry names. **Square** cycles through colors, symbols and tunables. Press **Cross** to insert a token and **SELECT** to return to typing. The hollow square represents the BEL control byte in the saved file.
 
-- UI strings are in **`scripts/lang/strings_XX.lua`** (e.g. `strings_en.lua`, `strings_fr.lua`)
-- To add a language: copy `scripts/lang/strings_en.lua` to `scripts/lang/strings_<lang>.lua`, then translate the **values** and keep all **keys** unchanged
-- If more than one `strings_*.lua` exists in `scripts/lang/` and you are *not* using a CWD `strings.lua` override, **L1 / R1** on the main menu cycle the language  
-  When a CWD `strings.lua` override is used, language cycling is disabled
+## Customization
 
-</details>
+The [sample settings](r3configurator.cnf) list application visibility, button mapping and RGB colors. Video modes are `auto`, `ntsc`, `pal` and `480p`. Keyboard layouts are `qwerty`, `qwertz`, `azerty`, `abnt`, `dvorak` and `abc`. Settings take effect while editing. Discard restores the saved settings.
 
-### Contributing
+Use `default_language` with `en`, `de`, `es`, `fr`, `pl` or `pt`. To override text, place a UTF-8 `strings.lang` file next to the ELF using [the English catalog](res/lang/en.lang) as a template. Each line contains a key, an equals sign and text. Missing entries use the built-in translation. An override disables language cycling. A local `font.ttf` can replace the bundled font. The glyph atlas covers basic Latin, Latin-1 and Latin Extended-A.
 
-If you'd like to contribute your translation to the project:
-1. Fork the project
-2. Create a new branch (e.g. `translation_<language>`)
-3. Place your translation to `scripts/lang/strings_<2-letter language code>.lua` 
-4. Commit the change and push it
-5. Open a pull request
+**Video mode delay** sets the startup wait in milliseconds (`video_mode_delay = 2000`). Use 0 to skip the extra wait or a value up to 10000 for slower displays. Auto and the console's native mode skip this wait. It applies at the next startup, so changing video modes in Settings does not replay the delay or logo.
+
+Previous `strings.lua` overrides need conversion to `strings.lang`. No scripts are executed.
 
 ## Building
 
-Requires [PS2SDK](https://github.com/ps2dev/ps2sdk) installed.
+Use a PS2DEV environment containing the EE C++ compiler, PS2SDK, gsKit, libpng, zlib, bin2c and ps2-packer. The host needs CMake 3.18 or newer and Python 3 with FontTools (`python3 -m pip install fonttools`). The [build workflow](.github/workflows/build.yml) uses the PS2 homebrew container. The MMCE module is bundled under `modules/`.
 
-```bash
-cmake -B build
-cmake --build build
+CMake fetches FreeType 2.14.1 on first configure and builds the TrueType driver, SFNT support and grayscale renderer. For an offline build, pass `-DFETCHCONTENT_SOURCE_DIR_FREETYPE=/absolute/path/to/freetype-2.14.1` pointing to the unpacked source. The build subsets the bundled TTF into the build directory and preserves the original font. External `font.ttf` overrides should be static TrueType fonts with Unicode mapping and scalable outlines.
+
+```sh
+cmake -S . -B build
+cmake --build build --parallel 4
 ```
-### Build Configuration flags
-- `-DOUTDIR=<dir>` for custom output directory
-- `-DPOWERPC_UART=ON` for enabling stdout redirection on Deckard consoles
-- `-DEMBED_VFS=ON` for embedding the contents of `scripts/` into the ELF so the app can run without external script files (e.g. from a single ELF on memory card)
-- `-DAPP_VERSION_OVERRIDE=<value>` to override the app version shown in UI/splash and used by default for `SAS/title.cfg` `Version=`
-- `-DSAS_TITLE_VERSION=<value>` to override only `Version=` in `SAS/title.cfg` (defaults to `APP_VERSION_OVERRIDE` when set, otherwise git describe)
 
-## Lua syntax checks
+The packed ELF and SAS files go to `release/`. The unpacked executable is `build/r3configurator_unc.elf`. For a clean package after switching from an older build, choose a fresh output directory with `-DOUTDIR=release_native`.
 
-The repository includes a VS Code task named `Lua: Syntax Check`:
+- `-DAPP_VERSION_OVERRIDE=...` sets the displayed version and default SAS version.
+- `-DSAS_TITLE_VERSION=...` overrides only the SAS version.
+- `-DPOWERPC_UART=ON` enables Deckard UART output.
 
-- Windows: runs `tools/lua_syntax_check.ps1` (expects `luac.exe` in `PATH`, or `LUAC` env var set).
-- Linux/WSL/macOS: runs `tools/lua_syntax_check.sh` (expects `luac` in `PATH`, or `LUAC` env var set).
+Run `sh tests/run.sh` with a host C++17 compiler to test configuration parsing, save recovery, controller input, animation timing and editor navigation against simulated devices. Test graphics output, IOP modules and physical storage on a PS2.
 
-Run it from VS Code with `Terminal -> Run Task... -> Lua: Syntax Check`.
+## Release packages
 
-## License
+The [build workflow](.github/workflows/build.yml) attaches `SYS_R3CONFIGURATOR.zip` and `SYS_R3CONFIGURATOR.psu` to nightly builds and drafts for pushed `v*` tags. Publishing a release from GitHub also builds and uploads any missing packages. Existing assets are left in place.
 
-Distributed under the GNU GPL-3.0 License. See `LICENSE` for details.
+For a local release, run these commands after building with Python 3.9 or newer available. Replace `release` with your output directory if you set `OUTDIR`.
 
-## Translation contributors
+```sh
+python3 tools/package.py release
+python3 tests/check_packages.py release
+```
 
-- Spanish
-  - VizoR
-- Portuguese
-  - nuno
+The ZIP includes the sample `r3configurator.cnf`. The PSU omits the sample so it does not supply replacement settings. The packer writes the SAS ordering timestamp directly into the memory-card records, independent of the build machine's time zone. It matches the Windows packer's UTC directory time (`2098-12-21 14:31:10`) and Pacific file time (`2098-12-21 06:31:10`). The release date in `title.cfg` remains the build date.
+
+## Source layout
+
+| Area | Files in `src/` |
+| --- | --- |
+| Application selection, translations and shared menus | `ui.cpp` |
+| Settings, presets, numeric and color input, eGSM | `editor.cpp` |
+| Text input, keyboard layouts and glyphs | `keyboard.cpp` |
+| Launch keys, menu entries and arguments | `entries.cpp` |
+| Device browsing and command labels | `paths.cpp` |
+| Configuration defaults, parsing and saves | `schema.cpp`, `config.cpp`, `document.cpp` |
+| Rendering, transitions and controller feedback | `display.cpp`, `transition.hpp`, `button.hpp`, `controls.hpp` |
+| PS2 hardware and storage | `devices/`, `include/devices/` |
+
+## Credits and license
+
+Based on [pcm720's OSDMenu Configurator](https://github.com/pcm720/OSDMenu-Configurator), extended by R3Z3N. The original Lua version used [Enceladus by Daniel Santos](https://github.com/DanielSant0s/Enceladus). Thanks to VizoR for Spanish and nuno for Portuguese.
+
+See [OSDMenu](https://github.com/pcm720/OSDMenu) and [PS2BBL Extended](https://github.com/saildot4k/PlayStation2-Basic-BootLoader-Extended) for loader documentation.
+
+Distributed under [GPL-3.0](LICENSE). See the [font license](res/font/LICENSE) for the bundled typeface.
+
+Portions of this software are copyright © 2025 The FreeType Project (https://freetype.org). All rights reserved.

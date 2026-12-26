@@ -1,0 +1,931 @@
+#include "ui.hpp"
+#include "transition.hpp"
+#include "button.hpp"
+#include "controls.hpp"
+#include "devices/sticks.hpp"
+#include <cassert>
+#include <cstdio>
+#include <deque>
+#include <fstream>
+#include <iterator>
+
+namespace r3 {
+static std::map<string, string> disk;
+static std::deque<Key> presses;
+static Strings screens;
+static vector<View> views;
+static string failWrite;
+static int writes;
+static bool cards[] = {true, true};
+bool cardPresent(int slot) { return cards[slot]; }
+
+Read readFile(const string &path, string &data, int limit) {
+  if (!disk.count(path)) return Read::Missing;
+  data = disk[path];
+  return int(data.size()) <= limit ? Read::Ok : Read::Error;
+}
+bool writeFile(const string &path, const string &data, bool create) {
+  ++writes;
+  if (create && disk.count(path)) return false;
+  if (failWrite == path) {
+    disk[path] = "partial";
+    failWrite.clear();
+    return false;
+  }
+  disk[path] = data;
+  return true;
+}
+void removeBackup(const string &path) { disk.erase(path); }
+static Strings listed;
+bool list(const string &path, vector<File> &files) {
+  listed.push_back(path);
+  files = {{"BOOT.ELF", false}, {"other.txt", false}, {"CONFIG.INI", false}};
+  if (path == "mc1:/") files.push_back({"PROFILE", true});
+  return true;
+}
+void configure(const Config &, const string &) {}
+void loading(const string &) {}
+string languageData(const string &code) {
+  std::ifstream file("res/lang/" + code + ".lang");
+  assert(file);
+  return {std::istreambuf_iterator<char>(file), {}};
+}
+Key waitKey(const View &view, int selection) {
+  for (const auto &row : view.rows) assert(!starts(row.title, "+ "));
+  screens.push_back(view.title);
+  views.push_back(view);
+  if (presses.empty()) {
+    std::fprintf(stderr, "Unexpected screen %s, selection %d\n", view.title.c_str(), selection);
+    std::abort();
+  }
+  if (!view.rows.empty()) assert(selection >= 0 && selection < int(view.rows.size()));
+  Key key = presses.front();
+  presses.pop_front();
+  return key;
+}
+
+void controls() {
+  ButtonMasks masks{};
+  for (int i = Up; i <= R3; ++i) masks[i] = 1u << i;
+  ButtonState pad;
+  for (Key key : {Down, Square, L1, OK, Back, Start}) {
+    const bool repeat = key == Down || key == Square || key == L1;
+    for (int tick = 0; tick <= 25; ++tick) {
+      Key expected = !tick || (repeat && (tick == 20 || tick == 24)) ? key : None;
+      assert(pad.poll(masks[key], masks) == expected);
+    }
+    assert(pad.poll(0, masks) == None);
+  }
+  assert(pad.poll(masks[Down] | masks[OK], masks) == Down);
+  assert(pad.poll(masks[OK], masks) == None);
+  assert(pad.animate(masks[OK], masks) && pad.feedback[OK] == .55f);
+  for (int tick = 0; tick < 20; ++tick) pad.animate(0, masks);
+  assert(pad.feedback[OK] == 0 && !pad.animate(0, masks));
+
+  LogoPose pose;
+  for (int tick = 0; tick < 50; ++tick) pose.update({{1, -1}, {-1, 0}});
+  assert(pose.yaw > 3.14f && pose.pitch == pose.yaw && pose.roll == -pose.yaw);
+  for (int tick = 0; tick < 50; ++tick) pose.update({});
+  assert(!pose.update({}) && pose.yaw == 0 && pose.pitch == 0 && pose.roll == 0);
+
+  View view{"", "", {}};
+  assert(!view.closesPopup(Back));
+  view.popup.anchor = Square;
+  assert(view.closesPopup(Square) && view.closesPopup(OK) && view.closesPopup(Back));
+  view.popup.glyphs = true;
+  assert(!view.closesPopup(Square) && !view.closesPopup(OK) && view.closesPopup(Select));
+  view.popup = {};
+  view.scene = Scene::Credits;
+  assert(view.closesPopup(Triangle) && view.closesPopup(Back) && !view.closesPopup(OK));
+}
+
+void buttonEdges() {
+  // Each source edge must still be visible at every display size.
+  unsigned pixels[32 * 32] = {};
+  for (int i = 0; i < 32; ++i) {
+    pixels[i] = 0x800000ff;
+    pixels[31 * 32 + i] = 0x8000ff00;
+    pixels[i * 32] = 0x80ff0000;
+    pixels[i * 32 + 31] = 0x80ffffff;
+  }
+  prepareButton(pixels);
+  for (auto tile : {listIcon, hintIcon, pressedIcon}) {
+    auto at = [&](int x, int y) { return pixels[(tile.y + y) * 32 + tile.x + x]; };
+    int middle = tile.size / 2, end = tile.size - 1;
+    unsigned alpha = unsigned(tile.size * 4) << 24;
+    assert(at(middle, 0) == (alpha | 0x0000ff));
+    assert(at(middle, end) == (alpha | 0x00ff00));
+    assert(at(0, middle) == (alpha | 0xff0000));
+    assert(at(end, middle) == (alpha | 0xffffff));
+    assert(at(middle, middle) == 0);
+  }
+}
+
+void logoTiming() {
+  LogoFlip flip;
+  flip.select(2, false);
+  assert(!flip.advance() && flip.pitch() == 0);
+  constexpr float degrees[] = {22.5f, 45, 67.5f, 90, -90, -60, -30, 0};
+  for (bool down : {true, false}) {
+    flip.select(down ? 4 : 2, down);
+    for (int i = 0; i < 8; ++i) {
+      assert(flip.outgoing() == (i < 4));
+      assert(flip.previous == (down ? 2 : 4) && flip.target == (down ? 4 : 2));
+      float expected = degrees[i] * (down ? -1.f : 1.f);
+      assert(std::abs(flip.pitch() * 180 / 3.14159265f - expected) < .0001f);
+      assert(flip.advance() == (i < 7));
+    }
+  }
+  flip.select(3, false);
+  assert(flip.pitch() > 0);
+  flip.select(2, false);
+  assert(!flip.outgoing() && flip.target == 2 && flip.pitch() < 0);
+  flip.select(4, true);
+  assert(!flip.outgoing() && flip.target == 4 && flip.pitch() > 0);
+  flip.select(-1, false);
+  flip.select(2, false);
+  assert(flip.pitch() == 0 && !flip.advance());
+}
+
+void transitionGeometry() {
+  for (bool horizontal : {false, true}) {
+    for (bool back : {false, true}) {
+      auto start = SceneMotion::flip(horizontal, back, .25f);
+      auto finish = SceneMotion::flip(horizontal, back, .75f);
+      assert(start.outgoing && !finish.outgoing);
+      assert(std::abs(start.alpha - .70710678f) < 1e-6f);
+      for (int step = 0; step <= 60; ++step) {
+        auto rotation = SceneMotion::flip(horizontal, back, step / 60.f);
+        // The whole axis stays put, including points far from the center.
+        for (int offset : {-200, -100, 0, 100, 200}) {
+          int x = horizontal ? 320 : 320 + offset;
+          int y = horizontal ? 224 + offset : 224;
+          auto pivot = rotation.project(x, y);
+          assert(pivot.x == x && pivot.y == y);
+        }
+        // The rotating UI is inset from the framebuffer edges.
+        for (int x : {32, 608}) for (int y : {24, 400}) {
+          auto corner = rotation.project(x, y);
+          assert(corner.x >= -.001f && corner.x <= 640.001f);
+          assert(corner.y >= -.001f && corner.y <= 448.001f);
+        }
+      }
+      auto center = start.project(320, 224);
+      assert(center.x == 320 && center.y == 224);
+      // For a rotating plane, the near edge grows while the far edge shrinks.
+      auto span = [&](const SceneMotion &motion, int side) {
+        return horizontal ? motion.project(320 + side * 300, 424).y - 224
+                          : motion.project(620, 224 + side * 200).x - 320;
+      };
+      int side = back ? 1 : -1;
+      assert(span(start, side) > span(start, -side));
+      assert(span(finish, side) < span(finish, -side));
+      assert(SceneMotion::flip(horizontal, back, .5f).alpha < 1e-6f);
+      auto end = SceneMotion::flip(horizontal, back, 1).project(560, 404);
+      assert(end.x == 560 && end.y == 404);
+    }
+  }
+  for (int frame = 0; frame < 10; ++frame) {
+    auto forward = SceneMotion::whip(false, frame, 10);
+    auto reverse = SceneMotion::whip(true, frame, 10);
+    assert(forward.shift == -reverse.shift);
+    assert(forward.trail == reverse.trail);
+    if (frame == 4) assert(forward.shift == 40 && forward.trail == .5f);
+    if (frame == 9) assert(forward.shift == 0 && forward.trail == 0);
+  }
+}
+
+void stickDeadZones() {
+  for (int sign : {-1, 1}) {
+    const int extent = sign < 0 ? 128 : 127;
+    for (int offset = 0; offset <= extent; ++offset) {
+      int raw = 128 + sign * offset;
+      auto horizontal = readStick(raw, 128);
+      auto vertical = readStick(128, raw);
+      assert(horizontal.y == 0 && vertical.x == 0 && horizontal.x == vertical.y);
+      float amount = sign * horizontal.x;
+      if (offset <= 12) assert(amount == 0);
+      else if (offset >= extent - 12) assert(std::abs(amount - 1) < 1e-6f);
+      else assert(std::abs(amount - (float(offset) / extent - .10f) / .80f) < 1e-6f);
+    }
+    for (int other : {-1, 1}) {
+      auto diagonal = [&](int delta) { return readStick(128 + sign * delta, 128 + other * delta); };
+      auto center = diagonal(8);
+      assert(center.x == 0 && center.y == 0);
+      auto active = diagonal(10);
+      assert(active.x * sign > 0 && active.y * other > 0);
+      auto inside = diagonal(80);
+      assert(std::hypot(inside.x, inside.y) < 1);
+      auto edge = diagonal(82);
+      assert(std::abs(std::hypot(edge.x, edge.y) - 1) < 1e-6f);
+      auto corner = readStick(sign < 0 ? 0 : 255, other < 0 ? 0 : 255);
+      assert(std::abs(corner.x * sign - .70710678f) < 1e-6f);
+      assert(std::abs(corner.y * other - .70710678f) < 1e-6f);
+    }
+  }
+}
+
+void formats() {
+  string raw = "# hello\r\n\r\nUnknown = foo=bar\r\n# ARG_AUTO_E1 = -gsm=fp1\r\nLK_AUTO_E1=mass:/a.elf";
+  auto cfg = Config::parse(raw);
+  assert(cfg.serialize() == raw);
+  auto app = App::PS2BBL;
+  Section automatic{Group::Launch, "AUTO"};
+  auto entries = cfg.entries(app, automatic);
+  assert(entries.size() == 1 && entries[0].slots.size() == 1);
+  auto &slot = entries[0].slots[0];
+  assert(slot.args[0].off && slot.args[0].text == "-gsm=fp1");
+  slot.args.push_back({"-titleid=SCES_123.45"});
+  slot.args.push_back({"game"});
+  entries[0].off = true;
+  cfg.replace(app, automatic, entries);
+  auto saved = cfg.serialize();
+  assert(starts(saved, "# hello\r\n\r\nUnknown = foo=bar\r\n"));
+  assert(saved.find("## ARG_AUTO_E1 = -gsm=fp1") > saved.find("-titleid"));
+  assert(saved.find("game") < saved.find("-titleid"));
+  entries = Config::parse(saved).entries(app, automatic);
+  assert(entries.front().off && !entries.front().slots.front().path.off);
+  assert(entries.front().slots.front().args.back().off);
+
+  cfg = Config::parse("name_OSDSYS_ITEM_5=Game\npath2_OSDSYS_ITEM_5=b\npath1_OSDSYS_ITEM_5=a\narg_OSDSYS_ITEM_5=-appid\n");
+  Section menu{Group::Menu};
+  entries = cfg.entries(App::OSD, menu);
+  assert(entries.size() == 1 && entries.front().index == 5);
+  assert(entries.front().slots.front().path.text == "a");
+  entries.front().off = true;
+  entries.front().slots.back().path.off = true;
+  cfg.replace(App::OSD, menu, entries);
+  assert(cfg.serialize().find("## path2_OSDSYS_ITEM_5 = b") != string::npos);
+  assert(cfg.entries(App::OSD, menu).front().slots.back().path.off);
+
+  cfg = Config::parse("boot_auto=$PSBBN\narg_boot_auto=-noflags\narg_boot_auto=-dev9=NIC\nboot_start=abc\n");
+  automatic.button = "auto";
+  entries = cfg.entries(App::MBR, automatic);
+  cfg.replace(App::MBR, automatic, entries);
+  assert(cfg.get("boot_auto_arg1") == "-dev9=NICHDD");
+  assert(cfg.get("boot_auto_arg2") == "-noflags");
+  assert(cfg.get("boot_start") == "abc");
+
+  cfg = Config::parse("LK_AUTO_E3=test\nLK_Auto_E4=untouched\nLOAD_IRX_E10=last.irx\n");
+  automatic.button = "Auto";
+  entries = cfg.entries(App::FreeHD, automatic);
+  assert(entries[0].slots.size() == 1 && entries[0].slots[0].index == 3);
+  cfg.replace(App::FreeHD, automatic, entries);
+  assert(cfg.get("LK_Auto_E3") == "test" && cfg.get("LK_Auto_E4") == "untouched");
+  assert(cfg.entries(app, {Group::IRX})[0].slots[0].index == 10);
+  assert(titleId("sles12345") == "SLES_123.45" && titleId("foo").empty());
+  assert(hotkeys(App::MBR).size() == 15 && hotkeys(app).size() == 16);
+  for (int i = 0; i <= int(App::GSM); ++i) {
+    App id = static_cast<App>(i);
+    assert(!locations(id, "mc0:/", true, true).empty());
+    auto data = Config::defaults(id).serialize();
+    assert(Config::parse(data).serialize() == data);
+  }
+  for (auto code : {"en", "de", "fr", "pl", "pt", "es"}) {
+    auto lang = Config::parse(languageData(code));
+    assert(!lang.get("language_name").empty());
+    assert(!lang.get("path_picker.dvd_hint").empty());
+    assert(!lang.get("options_osdmenu.OSDSYS_boot.label").empty());
+    for (string option : {"options_osdmenu.OSDSYS_browser_launcher", "options_osdmenu.path_DVDPLAYER_ELF",
+                          "options_osdmenu.path_ESR_ELF", "options_osdmbr.dvd_player_path", "options_osdmbr.dvd_esr_path"}) {
+      assert(!lang.get(option + ".label").empty() && !lang.get(option + ".desc").empty());
+    }
+  }
+}
+
+void storage() {
+  Document d;
+  string file = "mc0:/SYS-CONF/PS2BBL.INI";
+  assert(d.open(App::PS2BBL, file) && !d.exists && d.changed());
+  assert(d.save().empty() && !d.changed());
+  const string original = disk[file];
+  d.config.set("EJECT_TRAY", "1");
+  failWrite = file;
+  assert(!d.save().empty() && disk[file] == original && d.changed());
+  disk[file] += "# changed";
+  assert(!d.save().empty() && disk[file] == original + "# changed");
+  disk[file] = original;
+  disk[file + ".r3bak"] = "recovery";
+  assert(!d.save().empty() && disk[file + ".r3bak"] == "recovery");
+  disk.erase(file + ".r3bak");
+  assert(d.save().empty() && !d.changed());
+  assert(Config::parse(disk[file]).get("EJECT_TRAY") == "1");
+  assert(!disk.count(file + ".r3bak"));
+}
+
+// Open the first device's configuration with both card slots populated.
+void openTarget(App target) {
+  presses.clear();
+  if (target == App::Settings) {
+    presses.push_back(Square);
+    return;
+  }
+  const App order[] = {App::FreeMC, App::FreeHD, App::OSD, App::MBR, App::HOSD, App::PS2BBL, App::PSX};
+  for (auto id : order) {
+    if (id == (target == App::GSM ? App::OSD : target)) break;
+    presses.push_back(Down);
+  }
+  presses.push_back(OK);
+  if (target != App::HOSD) presses.push_back(OK);
+  if (target == App::GSM) presses.push_back(Down);
+  if (!freeBoot(target)) presses.push_back(OK);
+}
+
+void leaveTarget(App target) {
+  if (target != App::Settings) {
+    if (!freeBoot(target) && !bbl(target)) presses.push_back(Back);
+    if (target != App::HOSD) presses.push_back(Back);
+  }
+  presses.insert(presses.end(), {Back, OK});
+}
+
+void interface() {
+  disk.clear();
+  views.clear();
+  presses = {Triangle, Triangle, Back, Back, Square, Back, Triangle, Back, OK};
+  UI({"mc0:/", true, true}).run();
+  assert(presses.empty());
+  const auto &main = views.front();
+  assert(main.scene == Scene::Main && main.rows.size() == 7);
+  assert(main.rows[3].title == "OSDMenu MBR" && main.rows[4].title == "HOSDMenu");
+  assert(main.hints.cross == "Enter" && main.hints.square == "Settings" && main.hints.start.empty());
+  assert(main.hints.triangle == "Credits" && main.hints.circle == "Exit");
+  assert(views[1].scene == Scene::Credits && !views[1].credits.empty());
+  assert(views[3].scene == Scene::Exit && views[3].hints.cross == "Yes");
+  SceneHistory history;
+  for (int i = 0; i < 5; ++i) assert(!history.enter(views[i]));
+  assert(history.enter(views[5]));
+  assert(views[5].scene == Scene::Editor && views[5].background == int(App::Settings));
+  assert(views[6].hints.triangle == "Discard");
+  const auto &options = views[5].rows;
+  assert(options[0].value == "AUTO" && options[1].value == "2000 ms");
+  assert(options[3].value == "English" && options[4].value == "QWERTY");
+  for (const auto &row : options) assert(row.title != "Show eGSM");
+  assert(options[10].title == "Show PS2BBL");
+
+  string file = "mc0:/SYS-CONF/OSDMENU.CNF";
+  disk[file] = "OSDSYS_left_cursor=éx\n";
+  views.clear();
+  presses = {Down, Down, OK, OK, OK, Down, OK, Down, Down, Down, Down, Down, Down, Down, Down, Down, Down, Down,
+             OK, Up, Down, Triangle, R1, OK, R1, Square, Start, Start, OK, Back, Back, Back, Back, OK};
+  UI({"mc0:/", true, true}).run();
+  assert(presses.empty());
+  assert(views[2].background == int(App::OSD));
+  for (const auto &row : views[2].rows) {
+    auto id = static_cast<App>(row.logo);
+    assert(row.help == (freeBoot(id) ? "v1.966" : bbl(id) ? "v2.0.0" : "v1.4.0"));
+  }
+  assert(views[3].title == "Which device?" && views[3].rows[0].title == "Memory Card 1" && views[3].background == int(App::OSD));
+  assert(views[5].hints.start.empty() && views[5].hints.cross == "Enter");
+  assert(views[7].hints.cross == "Edit" && views[7].background == int(App::OSD));
+  const auto &keys = views[19];
+  assert(keys.scene == Scene::Keyboard && keys.background == -1);
+  assert(keys.keyboard == Strings({"1234567890-=", "qwertyuiop[]", "asdfghjkl;'\\", "zxcvbnm,./", " "}));
+  assert(keys.hints.l1 == "Left" && keys.hints.r1 == "Right" && keys.hints.select == "Glyphs");
+  assert(keys.hints.start == "Done" && keys.hints.square == "Backspace");
+  assert(views[22].keyboard[0] == "!@#$%^&*()_+" && views[23].cursor == 0);
+  assert(views[27].hints.start == "Save");
+  assert(Config::parse(disk[file]).get("OSDSYS_left_cursor") == "!x");
+
+  views.clear();
+  presses = {Down, Down, OK, OK, OK, Down, OK, Down, Down, Down, OK, Right, Up, OK, Start, OK, Back, Back, Back, Back, OK};
+  UI({"mc0:/", true, true}).run();
+  assert(views[10].title == views[11].title && views[11].title == views[14].title);
+  assert(views[11].rows[3].digit == 0 && views[12].rows[3].digit == 1);
+  assert(Config::parse(disk[file]).get("OSDSYS_menu_x") == "330");
+  views.clear();
+  presses = {Square, Up, OK, Up, Square, Right, Up, OK, Start, OK, Back, Back, OK};
+  UI({"mc0:/", true, true}).run();
+  for (int i = 3; i <= 8; ++i)
+    assert(views[i].title == views[2].title && views[i].scene == Scene::Editor);
+  assert(views[3].hints.square == "Channel" && views[3].rows.back().value == "R000 G000 B000");
+  history.enter(views[1]);
+  for (int i = 2; i <= 8; ++i) assert(!history.enter(views[i]));
+  assert(Config::parse(disk["mc0:/r3configurator.cnf"]).get("background") == "640A00");
+
+  for (const auto &layout : Strings{"qwerty", "dvorak", "qwertz", "azerty", "abnt", "abc"}) {
+    disk["mc0:/r3configurator.cnf"] = "keyboard_layout=" + layout + "\nshow_egsm=1\n";
+    views.clear();
+    openTarget(App::GSM);
+    presses.insert(presses.end(), {Select, Triangle, Back, Back, Triangle});
+    leaveTarget(App::GSM);
+    UI({"mc0:/", true, true}).run();
+    assert(presses.empty());
+    const auto &id = views[7];
+    assert(id.scene == Scene::Keyboard && id.keyboard.size() == 4);
+    assert(id.hints.select.empty() && id.hints.triangle.empty() && id.keyboard == views[8].keyboard);
+    string letters;
+    for (const auto &row : id.keyboard) letters += row;
+    assert(letters.size() == 36 && letters.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ") == string::npos);
+  }
+}
+
+void videoSettings() {
+  assert(videoDelayMs("") == 2000 && videoDelayMs("bad") == 2000);
+  assert(videoDelayMs("0") == 0 && videoDelayMs("1250") == 1250);
+  assert(videoDelayMs("-1") == 2000 && videoDelayMs("999999999999") == 10000);
+  disk.clear();
+  views.clear();
+  const string file = "mc0:/r3configurator.cnf";
+  disk[file] = "video_mode=480p\n";
+  presses = {Square, Down, Right, Triangle, L2, Start, OK, Back, Back, OK};
+  UI({"mc0:/", true, true}).run();
+  assert(presses.empty() && views[3].rows[1].value == "2100 ms");
+  assert(views[4].rows[1].value == "2000 ms");
+  assert(Config::parse(disk[file]).get("video_mode_delay") == "0");
+  presses = {Square, Down, OK, Right, Up, OK, Start, OK, Back, Back, OK};
+  UI({"mc0:/", true, true}).run();
+  assert(presses.empty() && Config::parse(disk[file]).get("video_mode_delay") == "1000");
+}
+
+void deviceChoices() {
+  cards[0] = false;
+  cards[1] = true;
+  disk.clear();
+  views.clear();
+  presses = {Down, Down, OK, OK, Back, Back, Back, OK};
+  UI({"mc0:/", true, true}).run();
+  assert(presses.empty() && views[3].rows.size() == 2);
+  assert(views[3].rows[0].title == "Memory Card 2" && views[3].rows[1].title == "XFROM (PSX ONLY!)");
+  assert(views[4].rows[0].title == "OSDMENU.CNF" && views[4].rows[1].title == "OSDGSM.CNF");
+
+  // One usable card on a retail console goes straight to the file choices.
+  views.clear();
+  presses = {Down, OK, OK, Start, OK, Back, Back, Back, OK};
+  UI({"mc0:/", false, false}).run();
+  assert(presses.empty() && views[2].title == "Which file?" && disk.count("mc1:/SYS-CONF/OSDMENU.CNF"));
+
+  for (bool psx : {false, true}) {
+    views.clear();
+    listed.clear();
+    disk.clear();
+    presses.assign(psx ? 6 : 5, Down);
+    size_t which = presses.size() + 1;
+    presses.insert(presses.end(), {OK, OK, Down, OK, OK, Start, OK, Back, Back, Back, OK});
+    UI({"usb1:/apps/", true, true}).run();
+    assert(presses.empty());
+    const auto &devices = views[which];
+    assert(devices.title == "Which device?" && devices.rows.front().title == "Memory Card 2");
+    assert(devices.subtitle.find(psx ? "PSXBBL" : "PS2BBL") != string::npos);
+    for (const auto &row : devices.rows) {
+      assert(row.title != "Memory Card 1" && row.title != "MMCE in slot 1");
+      assert(row.title != "USB Mass Storage 1");
+    }
+    const auto &choices = views[which + 1];
+    assert(choices.rows.size() == 2 && choices.rows[1].title == "Browse CONFIG.INI (CWD)");
+    assert(choices.rows[0].title == (psx ? "mc1:/SYS-CONF/PSXBBL.INI" : "mc1:/SYS-CONF/PS2BBL.INI"));
+    assert(listed == Strings{"mc1:/"} && disk.count("mc1:/CONFIG.INI"));
+  }
+  // Back restores the selected folder, and a second Enter reopens it.
+  listed.clear();
+  disk.clear();
+  views.clear();
+  presses.assign(5, Down);
+  presses.insert(presses.end(), {OK, OK, Down, OK, Down, OK, Back, OK, OK, Start, OK, Back, Back, Back, OK});
+  UI({"usb1:/apps/", true, true}).run();
+  const Strings expected = {"mc1:/", "mc1:/PROFILE/", "mc1:/", "mc1:/PROFILE/"};
+  assert(presses.empty() && listed == expected && disk.count("mc1:/PROFILE/CONFIG.INI"));
+  SceneHistory history;
+  Strings folders;
+  for (const auto &view : views)
+    if (history.enter(view) && view.page == Page::Browser) folders.push_back(view.title);
+  assert(folders == expected);
+
+  cards[1] = false;
+  views.clear();
+  presses = {Down, OK, Back, Back, OK};
+  UI({"usb0:/", false, false}).run();
+  assert(presses.empty() && views[2].scene == Scene::Dialog);
+  cards[0] = cards[1] = true;
+}
+
+void launchLists() {
+  for (App target : {App::FreeMC, App::FreeHD, App::PS2BBL, App::PSX}) {
+    disk.clear();
+    views.clear();
+    auto file = locations(target, "mc0:/", true, true).front();
+    string prefix = bbl(target) ? "AUTO" : "Auto";
+    disk[file] = "LK_" + prefix + "_E3 = mc0:/BOOT.ELF\n";
+    if (bbl(target)) disk[file] += "ARG_AUTO_E3 = -appid\nLK_TRIANGLE_E1 = $CREDITS\n";
+    openTarget(target);
+    size_t category = presses.size();
+    presses.insert(presses.end(), {OK, Back});
+    presses.insert(presses.end(), bbl(target) ? 2 : 4, Down);
+    presses.push_back(OK);
+    size_t buttons = presses.size();
+    presses.insert(presses.end(), {Back, Up, OK});
+    size_t automatic = presses.size();
+    presses.insert(presses.end(), bbl(target) ? 4 : 3, Down);
+    presses.insert(presses.end(), {L1, Start, OK, Back});
+    leaveTarget(target);
+    UI({"mc0:/", true, true}).run();
+    assert(presses.empty());
+    if (bbl(target)) {
+      assert(views[category].rows.size() == 3);
+      assert(views[category+1].rows.back().title == "Edit IRX entries");
+      assert(views[buttons].rows.front().title == "Credits");
+    }
+    assert(views[buttons].rows.size() == 16 && views[buttons].rows.front().icon == "triangle");
+    assert(views[buttons].rows.back().icon == "start" && views[buttons].rows.back().triangle.empty());
+    assert(views[automatic].rows.size() == (bbl(target) ? 12 : 4));
+    assert(views[automatic].rows[bbl(target) ? 4 : 3].title == "mc0:/BOOT.ELF");
+    auto saved = Config::parse(disk[file]);
+    assert(saved.get("LK_" + prefix + "_E3").empty());
+    assert(saved.get("LK_" + prefix + "_E2") == "mc0:/BOOT.ELF");
+    if (bbl(target)) assert(saved.get("ARG_AUTO_E2") == "-appid" && saved.get("LK_TRIANGLE_E1") == "$CREDITS");
+  }
+}
+
+void navigation() {
+  // Travel through the real UI and verify both directions, including same-title pages.
+  for (App app : {App::FreeMC, App::FreeHD, App::MBR, App::PS2BBL, App::PSX}) {
+    disk.clear();
+    views.clear();
+    disk[locations(app, "mc0:/", true, true).front()] = "# empty\n";
+    openTarget(app);
+    presses.insert(presses.end(), freeBoot(app) ? 2 : 1, Up);
+    presses.insert(presses.end(), {OK, OK});
+    size_t paths = presses.size();
+    if (bbl(app)) presses.push_back(Down); // Skip the name row.
+    presses.push_back(OK);
+    size_t picker = presses.size();
+    presses.insert(presses.end(), {Back, Back, Back, Back});
+    leaveTarget(app);
+    UI({"mc0:/", true, true}).run();
+    assert(presses.empty());
+    SceneHistory history;
+    assert(views[paths - 1].page == Page::LaunchKeys);
+    history.enter(views[paths - 1]);
+    assert(views[paths].page == Page::Paths && history.enter(views[paths]));
+    if (bbl(app)) assert(!history.enter(views[paths + 1]));
+    assert(views[picker].title == views[paths].title);
+    assert(views[picker].page == Page::PathPicker && history.enter(views[picker]));
+    assert(views[picker + 1].page == Page::Paths && history.enter(views[picker + 1]));
+    assert(views[picker + 2].page == Page::LaunchKeys && history.enter(views[picker + 2]));
+  }
+
+  for (App app : {App::OSD, App::HOSD, App::MBR, App::PS2BBL, App::PSX}) {
+    disk.clear();
+    views.clear();
+    auto file = locations(app, "mc0:/", true, true).front();
+    openTarget(app);
+    if (bbl(app)) {
+      disk[file] = "LK_TRIANGLE_E1 = mc0:/BOOT.ELF\n";
+      presses.insert(presses.end(), {Up, OK, OK, Down, OK, Down, OK});
+    } else if (app == App::MBR) {
+      disk[file] = "boot_start = mc0:/BOOT.ELF\n";
+      presses.insert(presses.end(), {Up, OK, Down, OK, Down, OK});
+    } else {
+      disk[file] = "name_OSDSYS_ITEM_1 = Example\npath1_OSDSYS_ITEM_1 = mc0:/BOOT.ELF\n";
+      presses.insert(presses.end(), {Up, OK, OK, Up, OK});
+    }
+    size_t args = presses.size();
+    presses.insert(presses.end(), {OK, Back, Back, Back, Back, Back});
+    leaveTarget(app);
+    UI({"mc0:/", true, true}).run();
+    assert(presses.empty());
+    SceneHistory history;
+    assert(views[args].page == Page::Arguments);
+    history.enter(views[args]);
+    assert(views[args + 1].title == views[args].title);
+    assert(views[args + 1].page == Page::ArgumentPicker && history.enter(views[args + 1]));
+    assert(views[args + 2].page == Page::Arguments && history.enter(views[args + 2]));
+  }
+}
+
+void resetPopups() {
+  for (App app : {App::Settings, App::OSD, App::HOSD, App::FreeMC, App::FreeHD}) {
+    disk.clear();
+    views.clear();
+    bool colors = app == App::Settings;
+    auto file = locations(app, "mc0:/", true, true).front();
+    disk[file] = "# defaults\n";
+    openTarget(app);
+    if (!colors) presses.insert(presses.end(), {Down, OK});
+    // Walk all nine colors or the six coordinates and two cursor settings.
+    int count = colors ? 9 : 8;
+    if (!colors) presses.insert(presses.end(), freeBoot(app) ? 2 : 3, Down);
+    for (int i = 0; i < count; ++i) {
+      if (colors || i) presses.push_back(colors ? Up : Down);
+      presses.push_back(Triangle);
+      if (i + 1 < count) presses.push_back(Back);
+    }
+    presses.insert(presses.end(), {Down, OK, Start, OK, Back});
+    leaveTarget(app);
+    UI({"mc0:/", true, true}).run();
+    assert(presses.empty());
+    int popups = 0;
+    for (const auto &view : views) {
+      const auto &panel = view.popup;
+      if (panel.anchor != Triangle) continue;
+      assert(panel.title.empty() && panel.rows.size() == 2 && panel.hints.triangle == "Reset");
+      assert(panel.rows[0].title == (colors ? "Default" : "Patched defaults"));
+      assert(panel.rows[1].title == (colors ? "Button colors" : "PS2 defaults"));
+      if (panel.selected == 0) ++popups;
+    }
+    assert(popups == count);
+    auto saved = Config::parse(disk[file]);
+    if (colors) assert(saved.get("cross") == "365172" && saved.get("circle") == "933624");
+    else assert(saved.get("OSDSYS_menu_x") == "430" && saved.get("OSDSYS_enter_x") == "-1");
+  }
+}
+
+void overlays() {
+  disk.clear();
+  views.clear();
+  disk["mc0:/r3configurator.cnf"] = "default_language=en\nkeyboard_layout=qwerty\nshow_egsm=1\n";
+  presses = {Square, Down, Down, Down, Down, OK, Start, OK, Back, Back, OK};
+  UI({"mc0:/", true, true}).run();
+  assert(presses.empty() && views[0].rows.size() == 7 && views[6].rows[4].value == "DVORAK");
+  assert(Config::parse(disk["mc0:/r3configurator.cnf"]).get("keyboard_layout") == "dvorak");
+
+  for (auto app : {App::OSD, App::HOSD}) {
+    disk.clear();
+    views.clear();
+    string file = locations(app, "mc0:/", true, true).front();
+    disk[file] = "OSDSYS_left_cursor=\n";
+    openTarget(app);
+    presses.insert(presses.end(), {Down, OK, Down, Down, Down, Triangle});
+    size_t reset = presses.size();
+    presses.push_back(Back);
+    presses.insert(presses.end(), 8, Down);
+    presses.insert(presses.end(), {OK, Select});
+    size_t glyph = presses.size();
+    presses.insert(presses.end(), {Down, OK, Square, OK, Square, OK, Back, Start, Start, OK, Back});
+    leaveTarget(app);
+    UI({"mc0:/", true, true}).run();
+    assert(presses.empty());
+    assert(views[reset].scene == Scene::Editor && views[reset].popup.anchor == Triangle);
+    assert(views[reset].popup.rows.at(0).title == "Patched defaults" && views[reset].rows[3].title == "Menu X");
+    assert(views[glyph].scene == Scene::Keyboard && views[glyph].popup.glyphs);
+    assert(views[glyph].popup.rows.at(1).value == "\a" && views[glyph].popup.title == "Glyphs 1/3");
+    const auto &symbols = views[glyph + 3].popup;
+    assert(symbols.title == "Glyphs 2/3" && symbols.rows[1].title == "o000");
+    assert(symbols.rows[1].help == (app == App::HOSD ? "Double-chevron opening quote" : "Down Shafted Arrow"));
+    assert(views[glyph + 5].popup.title == "Glyphs 3/3");
+    SceneHistory history;
+    history.enter(views[reset - 1]);
+    assert(!history.enter(views[reset]) && !history.enter(views[reset + 1]));
+    assert(history.enter(views[glyph - 1]));
+    for (size_t i = glyph; i <= glyph + 7; ++i) assert(!history.enter(views[i]));
+    assert(Config::parse(disk[file]).get("OSDSYS_left_cursor") == "\ac0\ao000\ar");
+  }
+}
+
+void discLaunchers() {
+  for (App app : {App::FreeMC, App::FreeHD, App::PS2BBL, App::PSX}) {
+    for (auto &group : schema(app))
+      for (auto &field : group)
+        assert(field.key != "OSDSYS_browser_launcher" && field.key != "path_DVDPLAYER_ELF" &&
+               field.key != "path_ESR_ELF" && field.key != "dvd_player_path" && field.key != "dvd_esr_path");
+  }
+  for (App app : {App::OSD, App::HOSD, App::MBR}) {
+    bool mbr = app == App::MBR;
+    string player = mbr ? "dvd_player_path" : "path_DVDPLAYER_ELF";
+    string esr = mbr ? "dvd_esr_path" : "path_ESR_ELF";
+    auto groups = schema(app);
+    const auto &disc = groups.back();
+    assert(disc.at(disc.size() - 2).key == player && disc.back().key == esr);
+    auto defaults = Config::defaults(app);
+    assert(defaults.get("OSDSYS_browser_launcher") == (mbr ? "" : "1"));
+    assert(defaults.get(player, "unset") == "unset" && defaults.get(esr, "unset") == "unset");
+
+    disk.clear();
+    string file = locations(app, "mc0:/", true, true).front();
+    disk[file] = "# existing config\n";
+    openTarget(app);
+    if (!mbr) {
+      assert(groups[1][1].key == "OSDSYS_browser_launcher");
+      presses.insert(presses.end(), {Down, OK, Down, OK, Back});
+    }
+    // Use the last two rows to select a wildcard DVD Player path and a fixed ESR path.
+    presses.insert(presses.end(), {Down, OK, Up, OK, OK, OK, OK, Back, Up, OK, OK, OK, OK, OK,
+                                   Start, OK, Back});
+    leaveTarget(app);
+    UI({"mc0:/", true, true}).run();
+    auto saved = Config::parse(disk[file]);
+    assert(presses.empty() && starts(disk[file], "# existing config\n"));
+    assert(saved.get("OSDSYS_browser_launcher") == (mbr ? "" : "0"));
+    assert(saved.get(player) == "mc?:/BOOT.ELF" && saved.get(esr) == "mc0:/BOOT.ELF");
+
+    // Reopen, reset both overrides, and leave the other settings alone.
+    openTarget(app);
+    presses.push_back(Down);
+    if (!mbr) presses.push_back(Down);
+    presses.insert(presses.end(), {OK, Up, Triangle, Up, Triangle, Start, OK, Back});
+    leaveTarget(app);
+    UI({"mc0:/", true, true}).run();
+    saved = Config::parse(disk[file]);
+    assert(presses.empty() && saved.get(player, "unset") == "unset" && saved.get(esr, "unset") == "unset");
+    assert(saved.get("OSDSYS_browser_launcher") == (mbr ? "" : "0"));
+  }
+}
+
+void dvdPaths() {
+  for (App app : {App::OSD, App::HOSD, App::MBR}) {
+    disk.clear();
+    views.clear();
+    bool mbr = app == App::MBR;
+    string file = locations(app, "mc0:/", true, true).front();
+    string player = mbr ? "dvd_player_path" : "path_DVDPLAYER_ELF";
+    disk[file] = player + " = mc0:/PLAYER.ELF\n";
+    if (!mbr) disk[file] += "name_OSDSYS_ITEM_1 = Movies\n";
+
+    // Pick dvd for the first menu entry or the MBR START key.
+    openTarget(app);
+    presses.insert(presses.end(), {Up, OK});
+    if (mbr) presses.insert(presses.end(), {Down, OK, OK});
+    else presses.insert(presses.end(), {OK, Down, OK, OK});
+    size_t picker = presses.size();
+    presses.insert(presses.end(), mbr ? 3 : 5, Down);
+    presses.insert(presses.end(), {OK, Start, OK, Back});
+    leaveTarget(app);
+    UI({"mc0:/", true, true}).run();
+    assert(presses.empty());
+    assert(views[picker - 1].rows.empty() && views[picker - 1].hints.cross == "Insert");
+    if (!mbr) assert(views[picker - 2].rows[1].title == "Paths");
+    const auto &rows = views[picker].rows;
+    if (mbr) {
+      assert(rows.at(4).title == "Browser 2.0 / HOSDMenu");
+      assert(rows.at(5).title == "PlayStation Broadband Navigator");
+      assert(rows.at(6).title == "XOSD (PSX ONLY!)");
+      assert(rows.at(7).title == "OSDMenu (PSX ONLY!)");
+    } else assert(rows.at(3).title == "Poweroff");
+    size_t dvdIndex = mbr ? 3 : 5;
+    assert(rows.at(dvdIndex - 1).title == "Launch disc with overrides");
+    const auto &dvd = rows.at(dvdIndex);
+    assert(dvd.title == "DVD Player / ESR" && dvd.value.empty());
+    assert(dvd.help == " Starts the DVD Player or an ESR launcher.");
+    auto &paths = views[picker + dvdIndex + 1];
+    assert(paths.rows.size() == 1 && paths.rows.front().title == "DVD Player / ESR");
+
+    auto config = Config::parse(disk[file]);
+    assert(config.get(mbr ? "boot_start" : "path1_OSDSYS_ITEM_1") == "dvd");
+    assert(config.get(player) == "mc0:/PLAYER.ELF");
+    auto entries = config.entries(app, mbr ? Section{Group::Launch, "start"} : Section{Group::Menu});
+    assert(entries.size() == 1 && entries[0].slots.size() == 1);
+    assert(entries[0].slots[0].path.text == "dvd" && !entries[0].off);
+  }
+}
+
+void entryActions() {
+  disk.clear();
+  views.clear();
+  string file = "mc0:/SYS-CONF/OSDMENU.CNF";
+  disk[file] = "name_OSDSYS_ITEM_1 = Movies\npath1_OSDSYS_ITEM_1 = mass:/Movies.elf\n";
+  openTarget(App::OSD);
+  presses.insert(presses.end(), {Up, OK, OK, Down, OK, Square, OK, OK, Down, OK});
+  size_t folder = presses.size();
+  presses.insert(presses.end(), {Down, OK, OK, Back, Start, OK, Back});
+  leaveTarget(App::OSD);
+  UI({"mc0:/", true, true}).run();
+  assert(presses.empty() && views[10].rows.size() == 1 && views[10].hints.square == "Actions");
+  assert(views[11].popup.rows.front().title == "Insert");
+  assert(views[11].popup.title.empty() && views[11].popup.hints.square == "Actions");
+  const auto &rows = views[folder].rows;
+  assert(rows.size() == 2 && rows[0].title == "BOOT.ELF" && rows[0].value.empty());
+  assert(rows[1].title == "PROFILE" && rows[1].value.empty());
+  auto cfg = Config::parse(disk[file]);
+  assert(cfg.get("path1_OSDSYS_ITEM_1") == "mass:/Movies.elf");
+  assert(cfg.get("path2_OSDSYS_ITEM_1") == "mc1:/PROFILE/BOOT.ELF");
+
+  views.clear();
+  disk[file] = "name_OSDSYS_ITEM_1 = Exit\n";
+  openTarget(App::OSD);
+  presses.insert(presses.end(), {Up, OK, OK, Down, OK, OK, Down, Down, Down, OK,
+             Start, OK, Back});
+  leaveTarget(App::OSD);
+  UI({"mc0:/", true, true}).run();
+  assert(presses.empty() && views[15].rows.front().title == "Poweroff");
+  assert(Config::parse(disk[file]).get("path1_OSDSYS_ITEM_1") == "POWEROFF");
+
+  disk.clear();
+  views.clear();
+  string ini = "mc0:/SYS-CONF/PS2BBL.INI";
+  disk[ini] = "LK_AUTO_E1 = $CREDITS\n";
+  openTarget(App::PS2BBL);
+  presses.insert(presses.end(), {Down, OK, Down, Down, OK, OK,
+             Down, Down, Down, Down, Down, OK, Start, OK, Back});
+  leaveTarget(App::PS2BBL);
+  UI({"mc0:/", true, true}).run();
+  assert(presses.empty() && views[12].rows.at(2).title == "Credits");
+  assert(views[13].title == "Credits" && views[14].subtitle == "Credits");
+  assert(views[14].rows.at(5).title == "Check HDD");
+  assert(views[20].rows.at(2).title == "Check HDD");
+  assert(Config::parse(disk[ini]).get("LK_AUTO_E1") == "$HDDCHECKER");
+}
+
+void saveTransitions() {
+  // Save from a submenu, recover from a failed write, cancel once and save on exit.
+  disk.clear();
+  views.clear();
+  failWrite = "mc0:/SYS-CONF/OSDMENU.CNF";
+  disk[failWrite] = "OSDSYS_video_mode=AUTO\n";
+  openTarget(App::OSD);
+  presses.insert(presses.end(), {OK, Right, Start});
+  size_t failed = presses.size();
+  presses.insert(presses.end(), {OK, Back, Back, Back, OK, OK});
+  leaveTarget(App::OSD);
+  UI({"mc0:/", true, true}).run();
+  assert(presses.empty() && failWrite.empty());
+  assert(views[failed - 1].page == Page::Fields && views[failed].title == "Save failed");
+  assert(views[failed + 1].page == Page::Categories);
+  assert(views[failed + 2].title == "Save changes before leaving?");
+  assert(views[failed + 3].page == Page::Categories);
+  assert(views[failed + 4].page == Page::SaveDialog && views[failed + 5].title == "Saved");
+  assert(views[failed + 6].page == Page::ConfigFile);
+  SceneHistory history;
+  history.enter(views[failed - 1]);
+  for (size_t i = failed; i <= failed + 6; ++i) assert(!history.enter(views[i]));
+  assert(views[failed + 7].page == Page::ConfigDevice && history.enter(views[failed + 7]));
+}
+
+void controller() {
+  disk.clear();
+  writes = 0;
+  string file = "mc0:/SYS-CONF/OSDMENU.CNF";
+  disk[file] = "OSDSYS_video_mode=AUTO\n# untouched\n";
+  openTarget(App::OSD);
+  presses.insert(presses.end(), {OK, Right, Start, OK, Back});
+  leaveTarget(App::OSD);
+  UI({"mc0:/", true, true}).run();
+  assert(presses.empty() && disk[file] == "OSDSYS_video_mode = PAL\n# untouched\n");
+  int count = writes;
+  openTarget(App::OSD);
+  presses.insert(presses.end(), {OK, Right, Back, Back, Triangle});
+  leaveTarget(App::OSD);
+  UI({"mc0:/", true, true}).run();
+  assert(presses.empty() && writes == count);
+  // Create a FreeMCBoot AUTO launch key through the browser and choose mc?:.
+  openTarget(App::FreeMC);
+  presses.insert(presses.end(), {Down, Down, Down, OK, Down, OK, OK, OK, OK, OK, Start, OK, Back});
+  leaveTarget(App::FreeMC);
+  UI({"mc0:/", true, true}).run();
+  assert(presses.empty());
+  assert(Config::parse(disk["mc0:/SYS-CONF/FREEMCB.CNF"]).get("LK_Auto_E1") == "mc?:/BOOT.ELF");
+
+  // Every target should open, save a fresh file and exit through the browser prompt.
+  const App order[] = {App::FreeMC, App::FreeHD, App::OSD, App::MBR, App::HOSD,
+                       App::PS2BBL, App::PSX, App::GSM, App::Settings};
+  for (int i = 0; i < 9; ++i) {
+    disk.clear();
+    screens.clear();
+    views.clear();
+    App target = order[i];
+    openTarget(target);
+    presses.insert(presses.end(), {Start, OK, Back});
+    size_t saved = presses.size() - 2;
+    leaveTarget(target);
+    UI({"mc0:/", true, true}).run();
+    assert(presses.empty() && disk.size() == 1);
+    assert(disk.count(locations(target, "mc0:/", true, true).front()));
+    assert(screens[saved] == "Saved");
+    SceneHistory history;
+    history.enter(views[saved - 1]);
+    assert(!history.enter(views[saved]));
+    assert(!history.enter(views[saved + 1]));
+    assert(history.enter(views[saved + 2]));
+  }
+
+  // Entering and leaving the menu editor must not rewrite comments or spacing.
+  disk.clear();
+  disk[file] = "name_OSDSYS_ITEM_1=Hello\n# notes\npath1_OSDSYS_ITEM_1 = mc0:/BOOT.ELF\n";
+  count = writes;
+  openTarget(App::OSD);
+  presses.insert(presses.end(), {Up, OK, OK, Back, Back, Back});
+  leaveTarget(App::OSD);
+  UI({"mc0:/", true, true}).run();
+  assert(presses.empty() && writes == count);
+
+  // Editing a nested slot then pressing START must flush the nested changes first.
+  disk["mc0:/SYS-CONF/PS2BBL.INI"] = "LK_AUTO_E1 = mc0:/BOOT.ELF\nARG_AUTO_E1 = -appid\n";
+  openTarget(App::PS2BBL);
+  presses.insert(presses.end(), {Down, OK, Down, Down, OK, Down, OK, Triangle, Start, OK, Back});
+  leaveTarget(App::PS2BBL);
+  UI({"mc0:/", true, true}).run();
+  assert(presses.empty() && disk["mc0:/SYS-CONF/PS2BBL.INI"].find("# ARG_AUTO_E1 = -appid") != string::npos);
+}
+} // namespace r3
+
+int main() {
+  r3::controls();
+  r3::buttonEdges();
+  r3::logoTiming();
+  r3::transitionGeometry();
+  r3::stickDeadZones();
+  r3::formats();
+  r3::storage();
+  r3::interface();
+  r3::videoSettings();
+  r3::deviceChoices();
+  r3::launchLists();
+  r3::navigation();
+  r3::resetPopups();
+  r3::overlays();
+  r3::discLaunchers();
+  r3::dvdPaths();
+  r3::entryActions();
+  r3::saveTransitions();
+  r3::controller();
+  std::puts("Native configuration, storage and controller tests passed.");
+}

@@ -2,42 +2,27 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "Lua: Syntax Check",
-      "type": "shell",
-      "command": "bash",
-      "args": [
-        "${workspaceFolder}/tools/lua_syntax_check.sh"
-      ],
-      "windows": {
-        "command": "powershell",
-        "args": [
-          "-NoProfile",
-          "-ExecutionPolicy",
-          "Bypass",
-          "-File",
-          "${workspaceFolder}/tools/lua_syntax_check.ps1"
-        ]
-      },
+      "label": "PS2SDK configure",
+      "type": "process",
+      "command": "cmake",
+      "args": ["-S", ".", "-B", "build"]
+    },
+    {
+      "label": "PS2SDK build",
+      "type": "process",
+      "command": "cmake",
+      "args": ["--build", "build", "--parallel", "4"],
+      "dependsOn": "PS2SDK configure",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "Native editor tests",
+      "type": "process",
+      "command": "sh",
+      "args": ["tests/run.sh"],
       "group": "test",
-      "presentation": {
-        "reveal": "always",
-        "panel": "shared",
-        "clear": true
-      },
-      "problemMatcher": [
-        {
-          "owner": "lua",
-          "fileLocation": [
-            "absolute"
-          ],
-          "pattern": {
-            "regexp": "^(.*):(\\d+):\\s*(.*)$",
-            "file": 1,
-            "line": 2,
-            "message": 3
-          }
-        }
-      ]
+      "problemMatcher": "$gcc"
     }
   ]
 }

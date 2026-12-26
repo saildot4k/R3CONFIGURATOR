@@ -11,7 +11,7 @@ trim_trailing_whitespace = true
 charset = utf-8
 
 # 2 space indentation
-[*.{c,h,js,css,html,json,xml,yaml,yml}]
+[*.{cpp,hpp,c,h,js,css,html,json,xml,yaml,yml}]
 indent_style = space
 indent_size = 2
 

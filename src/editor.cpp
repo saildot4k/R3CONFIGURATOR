@@ -1,0 +1,363 @@
+#include "ui.hpp"
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+
+namespace r3 {
+using std::to_string;
+namespace {
+bool isTimer(const Field &field) {
+  return field.key == "pad_delay" || field.key == "KEY_READ_WAIT_TIME";
+}
+
+int numberValue(const Field &field, const string &value) {
+  if (field.key == "video_mode_delay") return videoDelayMs(value);
+  return std::clamp<long long>(std::atoll(value.c_str()), field.min, field.max);
+}
+
+int adjustment(Key key) {
+  switch (key) {
+  case Left: return -1;
+  case Right: return 1;
+  case L1: return -10;
+  case R1: return 10;
+  case L2: return -100;
+  case R2: return 100;
+  default: return 0;
+  }
+}
+
+bool isLayoutField(const Field &field) {
+  return field.kind == Number && field.key != "OSDSYS_num_displayed_items";
+}
+
+string optionPrefix(App app) {
+  if (app == App::Settings) return "options_r3configurator.";
+  if (bbl(app)) return "options_bbl.";
+  if (app == App::MBR) return "options_osdmbr.";
+  return "options_osdmenu.";
+}
+} // namespace
+
+string UI::choiceLabel(const string &name, const string &value) const {
+  if (value.empty()) return t("common.not_set");
+  string prefix = name + ".enumDisplayMap.";
+  return t(prefix + value, t(prefix + lower(value), value));
+}
+
+Input UI::digits(const Field &field, const string &value, View &view, int sel) {
+  const bool color = field.kind == Color, rgb = app == App::Settings;
+  const bool timer = isTimer(field);
+  const int channels = color ? (rgb ? 3 : 4) : 1;
+  const int places = color || timer ? 3 : int(to_string(std::max(std::abs(field.min), field.max)).size());
+  int v[4] = {};
+  if (color) {
+    unsigned c[4] = {0, 0, 0, 128};
+    std::sscanf(value.c_str(), rgb ? "%2x%2x%2x" : "%x,%x,%x,%x", &c[0], &c[1], &c[2], &c[3]);
+    for (int i = 0; i < channels; ++i) v[i] = std::min(c[i], 255u);
+  } else {
+    v[0] = numberValue(field, value);
+    if (timer) v[0] = (v[0] + 500) / 1000;
+  }
+  view.hints = {label("confirm"), color ? label("channel") : "", {}, {}, label("cancel")};
+  auto &row = view.rows[sel];
+  row.swatch = -1;
+  row.testTransition = false;
+  int pos = 0;
+  while (true) {
+    int channel = pos / places;
+    row.value.clear();
+    for (int i = 0; i < channels; ++i) {
+      if (i) row.value += ' ';
+      if (color) row.value += "RGBA"[i];
+      else if (field.min < 0) row.value += v[i] < 0 ? '-' : ' ';
+      if (i == channel) row.digit = int(row.value.size()) + pos % places;
+      auto number = to_string(std::abs(v[i]));
+      row.value += string(places - number.size(), '0') + number;
+    }
+    if (timer) row.value += " " + t(v[0] == 1 ? "common.second" : "common.seconds");
+    if (field.key == "video_mode_delay") row.value += " ms";
+    char hex[64];
+    if (color) {
+      std::snprintf(hex, sizeof(hex), rgb ? "%02X%02X%02X" : "0x%02X,0x%02X,0x%02X,0x%02X",
+                    unsigned(v[0]), unsigned(v[1]), unsigned(v[2]), unsigned(v[3]));
+      if (rgb) {
+        Config preview = doc.config;
+        preview.set(field.key, hex);
+        configure(preview, platform.cwd);
+      }
+    }
+    Key k = waitKey(view, sel);
+    if (k == Back) {
+      if (rgb && color) configure(doc.config, platform.cwd);
+      return {};
+    }
+    if (k == OK) return color ? string(hex) : to_string(v[0] * (timer ? 1000 : 1));
+    if (k == Left || k == Right) pos = wrap(pos + (k == Right ? 1 : -1), channels * places);
+    if (color && k == Square) pos = wrap(pos + places, channels * places);
+    if (k == Up || k == Down) {
+      int step = k == Up ? 1 : -1;
+      for (int i = pos % places + 1; i < places; ++i) step *= 10;
+      int low = color ? 0 : field.min, high = color ? 255 : timer ? field.max / 1000 : field.max;
+      v[channel] = std::clamp(v[channel] + step, low, high);
+    }
+  }
+}
+
+Input UI::gsm(string value) {
+  Strings modes = {"disabled", "fp1", "fp2", "1080ix1", "1080ix2", "1080ix3"};
+  Strings labels = {"common.off", "egsm.video_240p", "egsm.video_480p", "egsm.video_1080i_1x",
+                    "egsm.video_1080i_2x", "egsm.video_1080i_3x"};
+  Rows rows;
+  int mode = 0, compat = 0;
+  for (int i = 0; i < 6; ++i) {
+    rows.emplace_back(t(labels[i]), modes[i]);
+    if (starts(value, modes[i])) mode = i;
+  }
+  mode = pick(Page::VideoMode, t("egsm.video_header"), std::move(rows), value, mode);
+  if (mode < 0) return {};
+  if (!mode) return string{};
+  auto sep = value.find(':');
+  if (sep != string::npos) compat = std::atoi(value.substr(sep + 1).c_str());
+  compat = pick(Page::Compatibility, t("egsm.compat_header"), {t("egsm.compat_none"), t("egsm.compat_1"),
+                t("egsm.compat_2"), t("egsm.compat_3")}, modes[mode], compat);
+  if (compat < 0) return {};
+  return modes[mode] + (compat ? ":" + to_string(compat) : "");
+}
+
+void UI::titles() {
+  int sel = 0;
+  auto &cfg = doc.config;
+  while (true) {
+    Rows rows = {{t("egsm.default_label"), cfg.get("default", "disabled")}};
+    Strings keys = {"default"};
+    for (auto &l : cfg.lines) {
+      if (l.key == "default") rows[0] = {rows[0].title, l.value, "", l.hashes != 0};
+      else if (!l.key.empty() && titleId(l.key) == l.key) {
+        keys.push_back(l.key);
+        rows.emplace_back(l.key, l.value, "", l.hashes != 0);
+      }
+    }
+    auto hints = editorHints(label("edit"));
+    hints.square = label("actions");
+    for (auto &row : rows) row.triangle = label(row.disabled ? "enable" : "disable");
+    View editor{"eGSM", doc.path, std::move(rows), hints, Scene::Editor};
+    Key k = menu(Page::GameTitles, editor, sel);
+    if (k == Square) {
+      Rows actions = {t("hint.add")};
+      if (sel) actions.emplace_back(label("remove"));
+      int action = popup(editor, sel, Square, std::move(actions));
+      if (action < 0) continue;
+      k = action ? Square : Select;
+    }
+    if (k == Back) return;
+    string key = keys[sel];
+    if (k == Square && sel && confirm(label("remove"), key)) cfg.erase(key);
+    if (k == Triangle) cfg.set(key, editor.rows[sel].value, !editor.rows[sel].disabled);
+    if (k == Select || k == OK) {
+      if (k == Select) {
+        auto text = input(t("egsm.title_id_prompt"), "", 11, InputMode::Title);
+        if (!text) continue;
+        key = titleId(*text);
+        if (key.empty() || std::find(keys.begin(), keys.end(), key) != keys.end()) {
+          alert(t("path_picker.invalid_selection_title"));
+          continue;
+        }
+      }
+      auto val = gsm(k == Select ? "" : editor.rows[sel].value);
+      if (val) cfg.set(key, *val, k == OK && editor.rows[sel].disabled);
+    }
+  }
+}
+
+Row UI::fieldRow(const Field &field, const string &prefix, bool menuLayout) const {
+  const auto &cfg = doc.config;
+  const string value = cfg.get(field.key, field.initial);
+  const string name = prefix + field.key;
+  Row row{t(name + ".label", field.key), "",
+          t(name + ".enumDescMap." + value, t(name + ".desc", field.key))};
+
+  if (field.kind == Toggle) row.value = t(truth(value) ? "common.on" : "common.off");
+  else if (field.key == "video_mode_delay") row.value = to_string(videoDelayMs(value)) + " ms";
+  else if (field.kind == Path && !value.empty()) row.value = pathLabel(value);
+  else if (isTimer(field)) {
+    double seconds = numberValue(field, value) / 1000.;
+    char time[32];
+    std::snprintf(time, sizeof(time), "%g", seconds);
+    row.value = string(time) + " " + t(seconds == 1 ? "common.second" : "common.seconds");
+  } else row.value = choiceLabel(name, value);
+
+  if (field.kind == Color) {
+    unsigned r, g, b;
+    const char *format = app == App::Settings ? "%2x%2x%2x" : "%x,%x,%x";
+    if (std::sscanf(value.c_str(), format, &r, &g, &b) == 3 && r < 256 && g < 256 && b < 256)
+      row.swatch = int((r << 16) | (g << 8) | b);
+  }
+  row.testTransition = field.key == "scene_transition" || field.key == "scene_transition_frames";
+  row.disabled = field.key == "scene_transition_frames" && cfg.get("scene_transition", "cut") == "cut";
+  if (value != field.initial || hasPreset(field, menuLayout)) row.triangle = t("hint.reset");
+  return row;
+}
+
+bool UI::hasPreset(const Field &field, bool menuLayout) const {
+  return (app == App::Settings && field.kind == Color) || (menuLayout && isLayoutField(field));
+}
+
+bool UI::applyPreset(const Fields &options, View &editor, int sel) {
+  bool colors = options[sel].kind == Color;
+  Rows choices = colors ? Rows{label("default"), label("button_colors")}
+                        : Rows{label("patched_defaults"), label("ps2_defaults")};
+  int preset = popup(editor, sel, Triangle, std::move(choices));
+  if (preset < 0) return false;
+
+  auto &cfg = doc.config;
+  for (const auto &field : options)
+    if (colors ? field.kind == Color : isLayoutField(field)) cfg.set(field.key, field.initial);
+  if (!preset) return true;
+  if (colors) {
+    cfg.set("cross", "365172");
+    cfg.set("square", "AF4B6D");
+    cfg.set("triangle", "358D4E");
+    cfg.set("circle", "933624");
+    cfg.set("selected", "365172");
+  } else {
+    cfg.set("OSDSYS_menu_x", "430");
+    cfg.set("OSDSYS_enter_x", "-1");
+  }
+  return true;
+}
+
+Input UI::editField(const Field &field, View &editor, int sel, Key key, bool menuLayout) {
+  if (key == Triangle) return field.initial;
+  const int delta = adjustment(key);
+  if (key != OK && !delta) return {};
+
+  const string value = doc.config.get(field.key, field.initial);
+  switch (field.kind) {
+  case Toggle:
+    return truth(value) ? "0" : "1";
+  case Choice: {
+    const auto &choices = field.choices;
+    // An empty default adds an explicit unset position before the first choice.
+    const int first = field.initial.empty() ? 1 : 0;
+    const string current = lower(value);
+    auto found = std::find_if(choices.begin(), choices.end(), [&](const string &v) { return lower(v) == current; });
+    int index = found == choices.end() ? 0 : int(found - choices.begin()) + first;
+    index = wrap(index + (delta < 0 ? -1 : 1), int(choices.size()) + first);
+    return index < first ? string{} : choices[index - first];
+  }
+  case Number:
+    if (delta) return to_string(std::clamp(numberValue(field, value) + delta * field.step, field.min, field.max));
+    return digits(field, value, editor, sel);
+  case Color:
+    if (key == OK) return digits(field, value, editor, sel);
+    break;
+  case Path:
+    if (key == OK) {
+      Values unused;
+      return path(value, Group::Menu, unused, false);
+    }
+    break;
+  case Text:
+    if (key == OK) return input(editor.rows[sel].title, value, field.limit,
+                                menuLayout ? InputMode::Glyphs : InputMode::Normal);
+    break;
+  }
+  return {};
+}
+
+void UI::fields(const Fields &options, const string &title) {
+  int sel = 0;
+  auto &cfg = doc.config;
+  const bool autoBoot = std::any_of(options.begin(), options.end(), isTimer);
+  const bool menuLayout = std::any_of(options.begin(), options.end(), [](const Field &field) {
+    return field.key == "OSDSYS_menu_x";
+  });
+  const string prefix = optionPrefix(app);
+  while (true) {
+    View editor{title, doc.path, {}, editorHints(label("edit")), Scene::Editor};
+    auto &rows = editor.rows;
+    rows.reserve(options.size());
+    for (const auto &field : options) rows.push_back(fieldRow(field, prefix, menuLayout));
+    if (autoBoot) appendAutoRows(rows);
+    else if (bbl(app)) rows.emplace_back(t("options_bbl._bbl_irx_entries.label"), "", t("options_bbl._bbl_irx_entries.desc"));
+
+    Key key = menu(Page::Fields, editor, sel);
+    if (key == Back) return;
+    if (sel >= int(options.size())) {
+      if (autoBoot) editAuto(editor, sel, key);
+      else if (key == OK) {
+        Section irx{Group::IRX};
+        auto entries = cfg.entries(app, irx);
+        paths(entries.front(), Group::IRX);
+        if (entries != cfg.entries(app, irx)) cfg.replace(app, irx, entries);
+      }
+      continue;
+    }
+
+    const auto &field = options[sel];
+    if (key == Triangle && rows[sel].triangle.empty()) continue;
+    if (key == Triangle && hasPreset(field, menuLayout)) {
+      if (!applyPreset(options, editor, sel)) continue;
+    } else {
+      auto next = editField(field, editor, sel, key, menuLayout);
+      if (!next) continue;
+      if (next->empty()) cfg.erase(field.key);
+      else cfg.set(field.key, *next);
+    }
+    if (app == App::Settings) apply(cfg);
+  }
+}
+
+void UI::categories() {
+  if (app == App::GSM) return titles();
+  auto groups = schema(app);
+  if (app == App::Settings) return fields(groups.front(), t("main.main_settings"));
+  string ns = freeBoot(app) ? "categories_freemcboot" : bbl(app) ? "categories_bbl" :
+              app == App::MBR ? "categories_osdmbr" : "categories";
+  Rows rows;
+  for (size_t i = 0; i < groups.size(); ++i) rows.emplace_back(t(ns + "." + to_string(i + 1)));
+  bool keys = freeBoot(app) || bbl(app) || app == App::MBR;
+  if (keys) rows.emplace_back(t(ns + "." + to_string(rows.size() + 1)));
+  if (!bbl(app) && app != App::MBR) rows.emplace_back(t("menu_entries.edit_menu_entries"));
+  int sel = 0;
+  View categories{ns, doc.path, std::move(rows), {}, Scene::Editor};
+  while (true) {
+    categories.hints = editorHints(label("enter"));
+    Key k = menu(Page::Categories, categories, sel);
+    if (k == Back) return;
+    if (k != OK) continue;
+    if (sel < int(groups.size())) fields(groups[sel], categories.rows[sel].title);
+    else if (sel == int(groups.size()) && keys) launches();
+    else menus();
+  }
+}
+
+void UI::edit(const string &file) {
+  loading(file);
+  if (!doc.open(app, file)) return alert(t("main.failed_to_load"), file);
+  Config previous = settings;
+  while (true) {
+    categories();
+    bool save = saving;
+    saving = false;
+    if (!save) {
+      if (!doc.changed()) break;
+      Key action = dialog(t("editor.leave_save_prompt"), file,
+                          {label("save_config"), {}, {}, t("hint.discard"), label("cancel")}, Page::SaveDialog);
+      if (action == Triangle) break;
+      if (action != OK) continue;
+    }
+    string error = doc.save();
+    if (!error.empty()) alert(t("editor.save_failed"), error, Page::SaveDialog);
+    else {
+      if (app == App::Settings) previous = doc.config;
+      alert(t("editor.saved"), file, Page::SaveDialog);
+      if (!save) break;
+    }
+  }
+  if (app == App::Settings) apply(previous);
+  doc = {};
+}
+
+} // namespace r3

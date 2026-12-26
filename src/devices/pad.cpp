@@ -138,12 +138,16 @@ static uint32_t remoteButtons(bool swapButtons) {
   }
 }
 
-uint32_t pad_buttons(int port, bool swapButtons) {
+uint32_t pad_buttons(int port, bool swapButtons, Sticks *sticks) {
   uint32_t mask = (port == 0 && remoteOpen) ? remoteButtons(swapButtons) : 0;
   int state = padGetState(port, 0);
   padButtonStatus buttons = {};
-  if ((state == PAD_STATE_STABLE || state == PAD_STATE_FINDCTP1) && padRead(port, 0, &buttons))
+  if ((state == PAD_STATE_STABLE || state == PAD_STATE_FINDCTP1) && padRead(port, 0, &buttons)) {
     mask |= 0xffff ^ buttons.btns;
+    if (sticks && (buttons.mode >> 4) == PAD_TYPE_DUALSHOCK) {
+      *sticks = {readStick(buttons.ljoy_h, buttons.ljoy_v), readStick(buttons.rjoy_h, buttons.rjoy_v)};
+    }
+  }
   return mask;
 }
 
