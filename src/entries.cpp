@@ -539,8 +539,9 @@ Preview UI::launchPreview(const Entry &entry, string *summary, bool showMultiple
   if (entry.off || !enabled) help.dim.assign(1, {0, help.text.size()});
   const size_t count = enabled ? enabled : total;
   if (summary && showMultiple && count > 1) {
-    if (app == App::MBR) {
-      *summary = "(" + to_string(count) + " " + t("menu_entries.entry_many") + ") " + argCountLabel(argCount);
+    if (freeBoot(app) || app == App::MBR) {
+      *summary = "(" + to_string(count) + " " + t("menu_entries.entry_many") + ")";
+      if (app == App::MBR) *summary += " " + argCountLabel(argCount);
     } else {
       auto multiple = t("menu_entries.multiple");
       *summary = named ? entry.name + " (" + multiple + ")" : multiple;

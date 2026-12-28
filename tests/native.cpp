@@ -1357,6 +1357,7 @@ void launchPreviews() {
                         "ARG_CIRCLE_E3=orphan\n# ARG_CROSS_E1=skip\n"
                         "ARG_AUTO_E1=-mode=mmce\n# ARG_AUTO_E1=skip\nARG_AUTO_E2=skip\nARG_AUTO_E3=-mode=usb\n"
                         "NAME_SQUARE=Games\nLK_SQUARE_E1=a\nLK_SQUARE_E2=b\n";
+    else data += "LK_Square_E1=a\nLK_Square_E2=b\nLK_Square_E3=c\n";
     const string expected = loader ? "first -mode=mmce skip → skip skip → third -mode=usb" : "first → skip → third";
     const Strings dim = loader ? Strings{"skip", " → ", "skip", "skip"} : Strings{" → ", "skip"};
     auto saved = loader ? edit(app, data, {Up, OK, Back, Up, OK, Back, Back})
@@ -1368,18 +1369,19 @@ void launchPreviews() {
       const auto &rows = view->rows;
       if (page == Page::LaunchKeys) {
         assert(rows[1].ticker == Ticker::Title);
-        assert(rows[0].title == (loader ? "first" : "Multiple") && rows[0].help == expected);
+        assert(rows[0].title == (loader ? "first" : "(2 entries)") && rows[0].help == expected);
         assert(dimParts(rows[0]) == dim);
         assert(rows[1].title == "second" && rows[1].help == (loader ? "skip skip → second ok" : "skip → second"));
-        assert(rows[2].disabled && rows[2].title == (loader ? "disabled" : "Multiple"));
+        assert(rows[2].disabled && rows[2].title == (loader ? "disabled" : "(2 entries)"));
         assert(rows[2].help == (loader ? "disabled skip → disabled2" : "disabled → disabled2"));
         assert(dimParts(rows[2]) == Strings{rows[2].help});
         if (loader) assert(rows[3].title == "Games" && rows[3].help == "a → b");
+        else assert(rows[3].title == "(3 entries)" && rows[3].help == "a → b → c");
         assert(rows.back().title == "(empty)" && rows.back().help.empty());
       } else if (page == Page::Categories) {
         const auto &automatic = rows[loader ? 1 : 3];
         assert(automatic.ticker == Ticker::Value);
-        assert(automatic.value == "Multiple" && automatic.help == expected);
+        assert(automatic.value == (loader ? "Multiple" : "(2 entries)") && automatic.help == expected);
         assert(dimParts(automatic) == dim);
       } else {
         const int first = loader ? 2 : 1;
