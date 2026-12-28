@@ -1,4 +1,5 @@
 #include "platform.hpp"
+#include "layout.hpp"
 #include "transition.hpp"
 #include "controls.hpp"
 #include "button.hpp"
@@ -48,14 +49,16 @@ Glyph glyphs[2][glyphCount];
 ButtonState pad;
 string transition;
 SceneHistory history;
-int frames, offsetY;
+int frames;
+MenuLayout layout;
 bool swapButtons;
 unsigned bg, fg, selected, muted, bar, buttonColors[4];
 float opacity = 1;
 SceneMotion motion;
 LogoPose pose;
 LogoFlip logoFlip;
-int tickerFrame = 0;
+ChannelHighlight channelHighlight;
+TextTicker rowTicker, helpTicker;
 
 u64 rgba(unsigned rgb, float alpha) {
   return GS_SETREG_RGBA((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, int(alpha * 128));
@@ -71,7 +74,7 @@ void screen(int mode) {
   gs->Mode = mode;
   gs->Width = 640;
   gs->Height = mode == GS_MODE_DTV_480P ? 480 : mode == GS_MODE_PAL ? 512 : 448;
-  offsetY = (gs->Height - 448) / 2;
+  layout = MenuLayout(gs->Height);
   gs->Interlace = mode == GS_MODE_DTV_480P ? GS_NONINTERLACED : GS_INTERLACED;
   gs->Field = mode == GS_MODE_DTV_480P ? GS_FRAME : GS_FIELD;
   gs->PSM = GS_PSM_CT24;
@@ -132,9 +135,9 @@ void render(const Primitive &p) {
   // controller art, so the first and last rows get equal coverage.
   float inset = p.texture ? .5f : 0.f;
   a.x -= inset;
-  a.y += offsetY - inset;
+  a.y += layout.offsetY - inset;
   d.x -= inset;
-  d.y += offsetY - inset;
+  d.y += layout.offsetY - inset;
   auto color = rgba(p.color, p.alpha * motion.alpha);
   if (!motion.rotating()) {
     if (p.texture) {
@@ -149,9 +152,9 @@ void render(const Primitive &p) {
   auto b = motion.project(p.x, p.y + p.h);
   auto c = motion.project(p.x + p.w, p.y);
   b.x -= inset;
-  b.y += offsetY - inset;
+  b.y += layout.offsetY - inset;
   c.x -= inset;
-  c.y += offsetY - inset;
+  c.y += layout.offsetY - inset;
   if (p.texture) {
     gsKit_prim_quad_texture(gs, p.texture, a.x, a.y, p.u, p.v, b.x, b.y, p.u, p.v + p.th,
                             c.x, c.y, p.u + p.tw, p.v, d.x, d.y, p.u + p.tw, p.v + p.th, 1, color);
@@ -160,8 +163,8 @@ void render(const Primitive &p) {
   }
 }
 
-void box(int x, int y, int w, int h, unsigned color) {
-  render({nullptr, float(x), float(y), float(w), float(h), color, opacity});
+void box(int x, int y, int w, int h, unsigned color, float alpha = 1) {
+  render({nullptr, float(x), float(y), float(w), float(h), color, opacity * alpha});
 }
 
 void sprite(GSTEXTURE &tex, float x, float y, float w, float h, unsigned color = 0x808080) {
@@ -273,16 +276,20 @@ float width(const string &s, bool small = false) {
   return w;
 }
 
+void drawGlyph(const Glyph &g, float x, float y, unsigned color, float fit, bool small, float scale) {
+  if (!g.width || !atlas.Width) return;
+  float left = x + g.left * fit, top = y + ((small ? 11 : 16) - g.top) * scale;
+  render({&atlas, left, top, g.width * fit, g.height * scale, color, opacity,
+          float(g.x), float(g.y), float(g.width), float(g.height)});
+}
+
 void text(float x, float y, const string &s, unsigned color, float limit = 560, bool small = false, float scale = 1) {
   float fit = std::clamp(limit / std::max(width(s, small), 1.f), .7f, scale);
   float right = x + limit;
   for (size_t i = 0; i < s.size();) {
     auto &g = nextGlyph(s, i, small);
     if (x + g.advance * fit > right + .01f) break;
-    float left = x + g.left * fit, top = y + ((small ? 11 : 16) - g.top) * scale;
-    if (g.width && atlas.Width)
-      render({&atlas, left, top, g.width * fit, g.height * scale, color, opacity,
-              float(g.x), float(g.y), float(g.width), float(g.height)});
+    drawGlyph(g, x, y, color, fit, small, scale);
     x += g.advance * fit;
   }
 }
@@ -300,15 +307,16 @@ void hints(const Hints &h, bool keyboard) {
     opacity = 1;
     text(x[col] + 17, y - 1, label, id < 4 ? buttonColors[id] : fg, x[col+1] - x[col] - 21, true);
   };
-  slot(0, 0, 407, h.cross);
-  slot(1, 2, 407, h.square);
-  slot(2, 4, 407, h.start);
-  slot(3, 3, 407, h.triangle);
-  slot(4, 1, 407, h.circle);
+  const int y = layout.buttonsY;
+  slot(0, 0, y, h.cross);
+  slot(1, 2, y, h.square);
+  slot(2, 4, y, h.start);
+  slot(3, 3, y, h.triangle);
+  slot(4, 1, y, h.circle);
   if (keyboard) {
-    slot(1, 6, 388, h.l1);
-    slot(2, 5, 388, h.select);
-    slot(3, 7, 388, h.r1);
+    slot(1, 6, y - 19, h.l1);
+    slot(2, 5, y - 19, h.select);
+    slot(3, 7, y - 19, h.r1);
   }
 }
 
@@ -387,7 +395,7 @@ void logo(int index) {
       float k = 1.5f * w / std::max(.2f, 3 - z * cp - py * sp);
       // Rotate around screen center after projection. Positive turns are clockwise on the GS.
       float x = k * (px * cy - depth * syaw), y = k * (py * cp - z * sp);
-      points[r][c] = {319.5f + x * cr - y * sr, offsetY + 223.5f + x * sr + y * cr,
+      points[r][c] = {319.5f + x * cr - y * sr, layout.offsetY + 223.5f + x * sr + y * cr,
                       c * tex.Width / 8.f, r * tex.Height / 4.f};
     }
     for (int r = 0; r < 4; ++r) for (int c = 0; c < 8; ++c) {
@@ -399,62 +407,113 @@ void logo(int index) {
   opacity = saved;
 }
 
-void description(const string &s) {
-  float w = width(s, true);
-  if (w <= 560) return text(std::max(40.f, 282 - std::floor(w/2)), 376, s, fg, 560, true);
-  size_t first = 0, last = 0;
-  int skip = std::max(0, tickerFrame - 55) / 16;
-  while (skip-- && w > 560) w -= nextGlyph(s, first, true).advance;
-  if (w <= 560 && skip > 5) tickerFrame = 0;
-  w = 0;
-  last = first;
-  while (last < s.size()) {
-    size_t next = last;
-    w += nextGlyph(s, next, true).advance;
-    if (w > 560) break;
-    last = next;
+void tickerText(float x, int y, const string &s, unsigned color, float limit,
+                TextTicker *ticker, TextTicker::Timing timing, bool small = false,
+                const vector<DimSpan> &dim = {}) {
+  const float right = x + limit;
+  size_t i = ticker ? ticker->first : 0, afterFirst = 0;
+  auto span = dim.begin();
+  while (i < s.size()) {
+    while (span != dim.end() && span->end <= i) ++span;
+    const unsigned ink = span != dim.end() && span->start <= i ? muted : color;
+    const auto &g = nextGlyph(s, i, small);
+    if (x + std::max(g.advance, g.left + g.width) > right) {
+      if (ticker && afterFirst) ticker->schedule(afterFirst, true, timing);
+      return;
+    }
+    if (!afterFirst) afterFirst = i;
+    drawGlyph(g, x, y, ink, 1, small, 1);
+    x += g.advance;
   }
-  text(40, 376, s.substr(first, last - first), fg, 560, true);
+  if (ticker) ticker->schedule(afterFirst, false, timing);
+}
+
+void description(const Row &row) {
+  const float w = width(row.help, true);
+  const float x = std::max(40.f, 282 - std::floor(w/2));
+  tickerText(x, layout.helperY, row.help, fg, 560, &helpTicker, TextTicker::help, true, row.dimHelp);
+}
+
+int drawListIcon(const string &name, int x, int y) {
+  if (name.empty()) return x;
+  static const Strings names = {"cross", "circle", "square", "triangle", "start", "select", "l1", "r1",
+                                "l2", "r2", "l3", "r3", "up", "down", "left", "right"};
+  auto icon = std::find(names.begin(), names.end(), name);
+  if (icon == names.end()) return x;
+  buttonIcon(icon - names.begin(), x, y + 3, listIcon);
+  return x + listIcon.size + 8;
+}
+
+void colorValue(const Row &row, int y, int right) {
+  box(359, y, 30, 20, 0xffffff);
+  box(360, y + 1, 28, 18, row.swatch, std::min(1.f, row.swatchAlpha / 128.f));
+  if (row.digit < 0) return;
+
+  // Fit the entire "R000 G000 B000 [A000]" run with one horizontal scale.
+  constexpr unsigned colors[] = {0xe64646, 0x50c850, 0x3c50aa, 0xd2d2d2};
+  constexpr int start = 394, stride = 5;
+  const float fit = std::min(1.f, (right - start - 2) / std::max(1.f, width(row.value)));
+  const int block = row.digit / stride * stride;
+  channelHighlight.slide(start + width(row.value.substr(0, block)) * fit - 2,
+                         width(row.value.substr(block, stride - 1)) * fit + 4);
+  box(std::round(channelHighlight.x), y - 2, std::round(channelHighlight.width), 22, 0x606060, 110.f / 128);
+  float x = start;
+  for (size_t i = 0; i < row.value.size();) {
+    unsigned color = i % stride == 0 ? colors[i / stride] : int(i) == row.digit ? selected : fg;
+    const auto &glyph = nextGlyph(row.value, i);
+    drawGlyph(glyph, x, y, color, fit, false, 1);
+    x += glyph.advance * fit;
+  }
 }
 
 void menuRows(const View &view, int selection) {
   bool main = view.scene == Scene::Main || view.scene == Scene::Credits || view.scene == Scene::Exit;
   bool editor = view.scene == Scene::Editor;
+  const int header = layout.headerY;
   if (main) {
-    text(40, 28, view.title, 0xffffff);
-    text(600 - std::min(280.f, width(APP_VERSION)), 28, APP_VERSION, muted, 280);
-    text(40, 50, view.subtitle, muted);
-  } else if (editor) text(40, 28, view.subtitle, muted);
+    text(40, header, view.title, 0xffffff);
+    text(600 - std::min(280.f, width(APP_VERSION)), header, APP_VERSION, muted, 280);
+    text(40, header + 22, view.subtitle, muted);
+  } else if (editor) text(40, header, view.subtitle, muted);
   else {
-    text(40, 28, view.title, 0xffffff);
-    text(40, 50, view.subtitle, muted);
-    if (!view.summary.empty()) text(40, 72, view.summary, muted);
+    const int x = drawListIcon(view.titleIcon, 40, header);
+    text(x, header, view.title, 0xffffff, 600 - x);
+    text(40, header + 22, view.subtitle, muted);
+    if (!view.summary.empty()) text(40, header + 44, view.summary, muted);
   }
-  int top = view.summary.empty() ? 78 : 118;
-  int count = view.rows.size(), visible = editor ? 10 : 12, step = editor ? 24 : 22;
-  int first = std::clamp(selection + 1 - visible/2, 0, std::max(0, count - visible));
+  const int count = view.rows.size();
+  const auto [top, step, visible, first] = layout.list(editor, !view.summary.empty(), count, selection);
   int left = editor ? 56 : 60, right = count > visible ? 584 : 600;
   for (int i = first; i < std::min(count, first + visible); ++i) {
     int y = top + (i - first) * step;
     const auto &row = view.rows[i];
     unsigned ink = row.disabled ? (i == selection ? bar : muted) : (i == selection ? selected : fg);
-    int x = left;
-    if (!row.icon.empty()) {
-      static const Strings names = {"cross", "circle", "square", "triangle", "start", "select", "l1", "r1",
-                                    "l2", "r2", "l3", "r3", "up", "down", "left", "right"};
-      auto icon = std::find(names.begin(), names.end(), row.icon);
-      if (icon != names.end()) buttonIcon(icon - names.begin(), x, y + 3, listIcon);
-      x += 26;
+    const int x = drawListIcon(row.icon, left, y);
+    TextTicker *active = i == selection && !view.hasPopup() ? &rowTicker : nullptr;
+    auto title = [&](float space) {
+      if (row.ticker == Ticker::Title) tickerText(x, y, row.title, ink, space, active, TextTicker::title);
+      else text(x, y, row.title, ink, space);
+    };
+    if (row.inlineValue) {
+      // Keep the argument count visible even when the path needs clipping.
+      float space = std::max(0.f, right - x - width(row.value) - 6);
+      title(space);
+      float suffix = x + std::min(width(row.title), space) + 6;
+      text(suffix, y, row.value, ink, right - suffix);
+      continue;
     }
-    text(x, y, row.title, ink, (row.value.empty() ? right : 350) - x);
-    if (row.digit >= 0) {
+    title((row.value.empty() ? right : 350) - x);
+    const unsigned valueInk = row.disabled || row.dimValue ? muted : fg;
+    if (row.swatch >= 0) colorValue(row, y, right);
+    else if (row.digit >= 0) {
       string before = row.value.substr(0, row.digit), digit = row.value.substr(row.digit, 1);
       int cursor = 360 + width(before), after = cursor + width(digit);
       text(360, y, before, fg);
       text(cursor, y, digit, selected);
       text(after, y, row.value.substr(row.digit + 1), fg, right - after);
-    } else if (row.swatch >= 0) box(360, y + 1, 28, 18, row.swatch);
-    else text(360, y, row.value, row.disabled ? muted : fg, right - 360);
+    } else if (row.ticker == Ticker::Value) {
+      tickerText(360, y, row.value, valueInk, right - 360, active, TextTicker::value);
+    } else text(360, y, row.value, valueInk, right - 360);
   }
   if (count > visible) {
     int height = visible * step;
@@ -463,7 +522,7 @@ void menuRows(const View &view, int selection) {
     box(593, top + 1, 6, height - 2, bg);
     box(593, top + 1 + (height - 2 - thumb) * first / (count - visible), 6, thumb, fg);
   }
-  if (count) description(view.rows[selection].help);
+  if (count) description(view.rows[selection]);
   if (view.scene == Scene::Exit) {
     int w = std::min(512.f, width(view.prompt));
     opacity *= 110.f/128;
@@ -489,7 +548,7 @@ void overlay(const View &view, float amount) {
   x = std::min(x, 600 - w);
   int lines = panel.glyphs ? 8 : visible;
   int h = 12 + (lines + !panel.title.empty()) * 17;
-  int y = 403 - h + int((1 - amount) * 14 + .5f);
+  int y = layout.buttonsY - 4 - h + int((1 - amount) * 14 + .5f);
   opacity = amount * (120.f / 128);
   box(x, y, w, h, 0x282830);
   opacity = amount;
@@ -600,8 +659,10 @@ SceneMotion transitionFrame(int frame, int count, bool back) {
 }
 
 void enterView(const View &view, int selection, Key lastKey, int panelFrame) {
+  if (view.rows.empty() || view.rows[selection].swatch < 0 || view.rows[selection].digit < 0)
+    channelHighlight = {};
   logoFlip.select(view.scene == Scene::Main ? view.background : -1, lastKey == Down);
-  tickerFrame = 0;
+  rowTicker = helpTicker = {};
   const bool animate = history.enter(view) && transition != "cut";
   if (!animate) return draw(view, selection, float(panelFrame) / panelFrames);
   for (int frame = 0; frame < frames; ++frame)
@@ -745,7 +806,6 @@ Key waitKey(const View &view, int selection) {
   enterView(view, selection, lastKey, panelFrame);
 
   const auto masks = buttonMasks();
-  const bool scroll = !view.rows.empty() && width(view.rows[selection].help, true) > 560;
   StickActivity activity;
   bool flipped = true;
   for (;;) {
@@ -760,7 +820,7 @@ Key waitKey(const View &view, int selection) {
       return key;
     }
 
-    bool redraw = pad.animate(now, masks);
+    bool redraw = pad.animate(now, masks) || channelHighlight.moving;
     if (panelFrame < panelFrames) {
       ++panelFrame;
       redraw = true;
@@ -769,7 +829,8 @@ Key waitKey(const View &view, int selection) {
       redraw |= pose.update(sticks);
       redraw |= logoFlip.advance();
     }
-    if (scroll && ++tickerFrame >= 55 && (tickerFrame - 55) % 16 == 0) redraw = true;
+    redraw |= rowTicker.advance();
+    redraw |= helpTicker.advance();
     if (redraw) draw(view, selection, float(panelFrame) / panelFrames);
     flipped = redraw;
 

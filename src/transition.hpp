@@ -29,6 +29,46 @@ public:
   }
 };
 
+struct TextTicker {
+  struct Timing { int start, step, end; };
+  static constexpr Timing title{45, 8, 45}, value{50, 18, 70}, help{55, 16, 112};
+  size_t first = 0, next = 0;
+  int remaining = 0;
+
+  // The renderer supplies byte offsets at glyph boundaries. Extra repaints
+  // (button feedback, logo movement) must not restart a pending step.
+  void schedule(size_t afterFirst, bool more, Timing timing) {
+    if (remaining || (!first && !more)) return;
+    next = more ? afterFirst : 0;
+    remaining = more ? timing.step + (first ? 0 : timing.start) : timing.end;
+  }
+
+  bool advance() {
+    if (!remaining || --remaining) return false;
+    first = next;
+    return true;
+  }
+};
+
+struct ChannelHighlight {
+  float x = -1, width = 0;
+  bool moving = false;
+
+  void slide(float left, float span) {
+    auto step = [](float current, float target) {
+      return std::abs(target - current) < .6f ? target : current + (target - current) * .45f;
+    };
+    if (x < 0) {
+      x = left;
+      width = span;
+    } else {
+      x = step(x, left);
+      width = step(width, span);
+    }
+    moving = x != left || width != span;
+  }
+};
+
 struct LogoFlip {
   static constexpr int steps = 8;
   static constexpr int half = steps / 2;

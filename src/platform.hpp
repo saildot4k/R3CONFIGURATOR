@@ -65,12 +65,13 @@ struct Document {
   string save();
 };
 
-enum Key { None, Up, Down, Left, Right, OK, Back, Square, Triangle, Start, Select, L1, R1, L2, R2, L3, R3 };
+enum Key { None, Up, Down, Left, Right, OK, Back, Square, Triangle, Start, Select, L1, R1, L2, R2, L3, R3,
+           InsertSeparator }; // Popup command only. Physical keys end at R3.
 enum class Scene { List, Main, Editor, Keyboard, Dialog, Credits, Exit, Loading };
 // Several pages share both a layout and a translated heading.
 enum class Page {
   Default, Main, ConfigDevice, ConfigFile, Categories, Fields,
-  LaunchKeys, MenuEntries, InsertEntry, MenuEntry, SlotOptions,
+  LaunchKeys, MenuEntries, MenuEntry, SlotOptions,
   Paths, PathPicker, Arguments, ArgumentPicker, Browser,
   GameTitles, VideoMode, Compatibility, SaveDialog, Notice
 };
@@ -78,17 +79,39 @@ struct Hints {
   string cross = {}, square = {}, start = {}, triangle = {}, circle = {};
   string l1 = {}, select = {}, r1 = {};
 };
+enum class Ticker { None, Title, Value };
+// Offsets are UTF-8 byte positions, just like the scrolling text cursor.
+struct DimSpan { size_t start, end; };
+struct Preview {
+  string text;
+  vector<DimSpan> dim;
+
+  void append(const string &part, bool disabled) {
+    const size_t start = text.size();
+    text += part;
+    if (disabled && !part.empty()) dim.push_back({start, text.size()});
+  }
+};
+
 struct Row {
   string title;
   string value = {}, help = {};
-  bool disabled = false;
+  vector<DimSpan> dimHelp;
+  bool disabled = false, dimValue = false;
   int logo = -1, swatch = -1, digit = -1;
+  unsigned char swatchAlpha = 128;
   string icon = {};
   string triangle = {};
-  bool actionable = false, insert = false, testTransition = false;
+  bool actionable = false, removable = false, insert = false, testTransition = false, inlineValue = false;
+  Ticker ticker = Ticker::None;
   Row(const char *title) : title(title) {}
   Row(string title, string value = {}, string help = {}, bool disabled = false)
       : title(std::move(title)), value(std::move(value)), help(std::move(help)), disabled(disabled) {}
+  void setPreview(Preview preview, bool dimAll = false) {
+    help = std::move(preview.text);
+    dimHelp = std::move(preview.dim);
+    if (dimAll && !help.empty()) dimHelp.assign(1, {0, help.size()});
+  }
 };
 using Rows = vector<Row>;
 struct Popup {
@@ -113,6 +136,7 @@ struct View {
   string summary = {};
   Popup popup = {};
   Page page = Page::Default;
+  string titleIcon = {};
 
   bool hasPopup() const { return scene == Scene::Credits || popup.anchor != None; }
   bool closesPopup(Key key) const {

@@ -183,11 +183,12 @@ Match match(const string &key, App app, const Section &section) {
 }
 
 int rank(const string &value, bool mbr) {
-  string key = lower(trim(value.substr(0, value.find('='))));
-  if (mbr && key == "-noflags") return 3;
+  auto eq = value.find('=');
+  string key = lower(trim(value.substr(0, eq)));
+  if (mbr && key == "-noflags" && eq == string::npos) return 3;
   if (key == "-gsm") return 2;
-  if (key == "-appid" || key == "-titleid" || key == "-dev9" || key == "-psxmode" ||
-      key == "-patinfo" || key == "-disc_stop") return 1;
+  if (eq == string::npos && (key == "-appid" || key == "-psxmode" || key == "-patinfo")) return 1;
+  if (eq != string::npos && (key == "-titleid" || key == "-dev9")) return 1;
   return 0;
 }
 
@@ -289,8 +290,7 @@ void Entry::toggle(App app) {
 }
 
 string Config::organized() const {
-  // Headings are comments in every supported format. Stable sorting keeps
-  // repeated arguments and MBR fallback paths in their original order.
+  // Stable sorting keeps fallback paths and arguments of equal priority in order.
   const Layout layout(target);
   // An unrelated settings edit can be the first save of a hand-written
   // file. Apply the same rule here without dirtying the file on open.
@@ -316,8 +316,15 @@ string Config::organized() const {
   };
   if (target == App::OSD || target == App::HOSD) checkNames({Group::Menu});
   if (bbl(target)) for (const auto &button : layout.buttons) checkNames({Group::Launch, button});
-  struct Record { Order order; size_t first, last; };
+  struct Record { Order order; size_t first, last; int priority; };
   vector<Record> records;
+  // PSBBN needs one active DEV9 flag for the entire MBR boot key.
+  struct Boot { bool psbbn = false; size_t dev9Line = string::npos; int number = 0; };
+  vector<Boot> boot(target == App::MBR ? layout.buttons.size() + 1 : 0);
+  auto dev9 = [](const Line &line) {
+    auto eq = line.value.find('=');
+    return eq != string::npos && lower(trim(line.value.substr(0, eq))) == "-dev9";
+  };
   Config output;
   output.bom = bom;
   output.newline = newline == "\r" ? "\n" : newline;
@@ -359,11 +366,26 @@ string Config::organized() const {
       while (first < i) append(first++);
       preamble = false;
     }
-    records.push_back({layout.order(line.key), first, i});
+    const auto order = layout.order(line.key);
+    const int priority = order.part == Arg ? rank(line.value, target == App::MBR) : 0;
+    records.push_back({order, first, i, priority});
+    if (target == App::MBR && order.item && !line.hashes) {
+      auto &state = boot[order.item];
+      if (order.part == File && lower(line.value) == "$psbbn") state.psbbn = true;
+      if (order.part == Arg && state.dev9Line == string::npos && dev9(line)) state.dev9Line = i;
+    }
     first = i + 1;
   }
+  // An inserted flag sorts after other loader flags and before GSM/noflags.
+  // Reuse the first active DEV9 line when present, preserving its notes.
+  for (size_t i = 1; i < boot.size(); ++i) {
+    if (boot[i].psbbn && boot[i].dev9Line == string::npos) {
+      boot[i].dev9Line = lines.size();
+      records.push_back({{i == 1 ? Auto : Launch, int(i), 0, Arg}, lines.size(), lines.size(), 1});
+    }
+  }
   std::stable_sort(records.begin(), records.end(), [](const Record &a, const Record &b) {
-    return a.order < b.order;
+    return std::tie(a.order, a.priority) < std::tie(b.order, b.priority);
   });
   const Record *previous = nullptr;
   for (const auto &record : records) {
@@ -372,7 +394,22 @@ string Config::organized() const {
       if (previous) output.lines.emplace_back();
       output.lines.push_back({{}, {}, 0, headings[group]});
     }
-    for (size_t i = record.first; i <= record.last; ++i) append(i);
+    if (record.last == lines.size()) output.lines.push_back({"", "-dev9=NICHDD"});
+    else for (size_t i = record.first; i <= record.last; ++i) append(i);
+    if (target == App::MBR && record.order.part == Arg) {
+      auto &line = output.lines.back();
+      auto &state = boot[record.order.item];
+      if (state.psbbn && !line.hashes && dev9(line)) {
+        // Keep redundant assignments as comments so hand-written values survive.
+        if (state.dev9Line == record.last) line.update("-dev9=NICHDD");
+        else line.update(line.value, 1);
+      }
+      string key = "boot_" + layout.buttons[record.order.item - 1] + "_arg" + to_string(++state.number);
+      if (line.key != key) {
+        line.key = key;
+        line.raw.clear();
+      }
+    }
     // Use the target launcher's path syntax even for hand-edited files.
     // Other arguments are opaque strings passed through to the launched ELF.
     if (supportsXfrom(target)) {
@@ -478,6 +515,10 @@ void Config::replace(App app, const Section &section, const vector<Entry> &updat
   auto mark = [&](const Entry &old, bool deleted) {
     auto record = [&](const Source &source) {
       if (source.line != string::npos) remove[source.line] = deleted;
+      // A deleted launch slot must not reappear from a duplicate assignment.
+      // emit() retains the alternatives of any slots we keep.
+      if (section.type == Group::Launch)
+        for (auto line : source.alternatives) remove[line] = deleted;
     };
     record(old.nameSource);
     for (const auto &arg : old.args) record(arg.source);

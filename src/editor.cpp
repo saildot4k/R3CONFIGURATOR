@@ -49,17 +49,18 @@ Input UI::digits(const Field &field, const string &value, View &view, int sel) {
   const bool timer = isTimer(field);
   const int channels = color ? (rgb ? 3 : 4) : 1;
   const int places = color ? 3 : int(to_string(std::max(std::abs(field.min), field.max)).size());
+  auto &row = view.rows[sel];
   int v[4] = {};
   if (color) {
-    unsigned c[4] = {0, 0, 0, 128};
-    std::sscanf(value.c_str(), rgb ? "%2x%2x%2x" : "%x,%x,%x,%x", &c[0], &c[1], &c[2], &c[3]);
-    for (int i = 0; i < channels; ++i) v[i] = std::min(c[i], 255u);
+    const int swatch = std::max(0, row.swatch);
+    v[0] = swatch >> 16;
+    v[1] = (swatch >> 8) & 255;
+    v[2] = swatch & 255;
+    v[3] = row.swatchAlpha;
   } else {
     v[0] = numberValue(field, value);
   }
   view.hints = {label("confirm"), color ? label("channel") : "", {}, {}, label("cancel")};
-  auto &row = view.rows[sel];
-  row.swatch = -1;
   row.testTransition = false;
   int pos = 0;
   while (true) {
@@ -80,6 +81,8 @@ Input UI::digits(const Field &field, const string &value, View &view, int sel) {
     }
     char hex[64];
     if (color) {
+      row.swatch = (v[0] << 16) | (v[1] << 8) | v[2];
+      row.swatchAlpha = v[3];
       std::snprintf(hex, sizeof(hex), rgb ? "%02X%02X%02X" : "0x%02X,0x%02X,0x%02X,0x%02X",
                     unsigned(v[0]), unsigned(v[1]), unsigned(v[2]), unsigned(v[3]));
       if (rgb) {
@@ -146,6 +149,7 @@ void UI::titles() {
         rows.emplace_back(l.key, l.value, "", l.hashes != 0);
       }
     }
+    rows.front().dimValue = sources.front() == string::npos;
     auto hints = editorHints(label("edit"));
     hints.square = label("actions");
     for (size_t i = 0; i < rows.size(); ++i)
@@ -162,7 +166,7 @@ void UI::titles() {
     if (k == Back) return;
     string key = keys[sel];
     const size_t source = sources[sel];
-    if (k == Square && sel && confirm(label("remove"), key)) {
+    if (k == Square && sel) {
       cfg.lines.erase(cfg.lines.begin() + source);
       continue;
     }
@@ -193,20 +197,29 @@ Row UI::fieldRow(const Field &field, const string &prefix, bool menuLayout) cons
   Row row{t(name + ".label", field.key), "",
           t(name + ".enumDescMap." + value, t(name + ".desc", field.key))};
 
-  if (field.kind == Toggle) row.value = t(truth(value) ? "common.on" : "common.off");
-  else if (field.kind == Path && !value.empty()) row.value = pathLabel(value);
+  if (field.kind == Path || field.kind == Text) row.ticker = Ticker::Value;
+  if (field.kind == Toggle) {
+    const bool on = truth(value);
+    row.value = t(on ? "common.on" : "common.off");
+    row.dimValue = !on;
+  } else if (field.kind == Path && !value.empty()) row.value = pathLabel(value);
   else if (isTimer(field)) {
     double seconds = numberValue(field, value) / 1000.;
     char time[32];
     std::snprintf(time, sizeof(time), "%g", seconds);
     row.value = string(time) + " " + t(seconds == 1 ? "common.second" : "common.seconds");
-  } else row.value = choiceLabel(name, value);
+  } else {
+    row.value = choiceLabel(name, value);
+    row.dimValue = field.key == "LOGO_DISPLAY" && value == "0";
+  }
 
   if (field.kind == Color) {
-    unsigned r, g, b;
-    const char *format = app == App::Settings ? "%2x%2x%2x" : "%x,%x,%x";
-    if (std::sscanf(value.c_str(), format, &r, &g, &b) == 3 && r < 256 && g < 256 && b < 256)
+    unsigned r, g, b, a = 128;
+    const char *format = app == App::Settings ? "%2x%2x%2x" : "%x,%x,%x,%x";
+    if (std::sscanf(value.c_str(), format, &r, &g, &b, &a) >= 3 && r < 256 && g < 256 && b < 256) {
       row.swatch = int((r << 16) | (g << 8) | b);
+      row.swatchAlpha = std::min(a, 255u);
+    }
   }
   row.testTransition = field.key == "scene_transition" || field.key == "scene_transition_frames";
   row.disabled = field.key == "scene_transition_frames" && cfg.get("scene_transition", "cut") == "cut";
@@ -270,7 +283,7 @@ Input UI::editField(const Field &field, View &editor, int sel, Key key, bool men
   case Path:
     if (key == OK) {
       Values unused;
-      auto selected = path(value, Group::Menu, unused, false);
+      auto selected = path(value, Group::Menu, unused);
       if (selected && selected->size() > size_t(field.limit)) {
         alert(t("path_picker.invalid_selection_title"), t("path_picker.path_too_long") + " " + to_string(field.limit));
         return {};
@@ -294,11 +307,26 @@ void UI::fields(const Fields &options, const string &title) {
     return field.key == "OSDSYS_menu_x";
   });
   const string prefix = optionPrefix(app);
+  auto esr = std::find_if(options.begin(), options.end(), [](const Field &f) { return f.key == "ESR_Path_E1"; });
+  const int firstEsr = esr - options.begin();
   while (true) {
     View editor{title, doc.path, {}, editorHints(label("edit")), Scene::Editor};
     auto &rows = editor.rows;
     rows.reserve(options.size());
     for (const auto &field : options) rows.push_back(fieldRow(field, prefix, menuLayout));
+    if (esr != options.end()) {
+      int filled = 0;
+      for (int i = firstEsr; i < firstEsr + 3; ++i) {
+        const Line *slot = nullptr;
+        for (const auto &line : cfg.lines)
+          if (line.key == options[i].key && (!slot || !line.hashes)) slot = &line;
+        bool used = slot && !slot->value.empty();
+        if (used) ++filled;
+        rows[i].value = used ? pathLabel(slot->value) : t("common.not_set");
+        rows[i].disabled = slot && slot->hashes;
+      }
+      for (int i = firstEsr; i < firstEsr + 3; ++i) rows[i].actionable = filled > 1;
+    }
     if (autoBoot) appendAutoRows(rows);
     else if (bbl(app)) rows.emplace_back(t("options_bbl._bbl_irx_entries.label"), "", t("options_bbl._bbl_irx_entries.desc"));
 
@@ -309,13 +337,17 @@ void UI::fields(const Fields &options, const string &title) {
       else if (key == OK) {
         Section irx{Group::IRX};
         auto entries = cfg.entries(app, irx);
-        paths(entries.front(), Group::IRX);
+        paths(entries.front(), irx);
         if (entries != cfg.entries(app, irx)) cfg.replace(app, irx, entries);
       }
       continue;
     }
 
     const auto &field = options[sel];
+    if (key == Square && sel >= firstEsr && rows[sel].actionable) {
+      moveEsr(editor, sel, options, firstEsr);
+      continue;
+    }
     if (key == Triangle && rows[sel].triangle.empty()) continue;
     if (key == Triangle && hasPreset(field, menuLayout)) {
       if (!applyPreset(options, editor, sel)) continue;
@@ -336,16 +368,30 @@ void UI::categories() {
   string ns = freeBoot(app) ? "categories_freemcboot" : bbl(app) ? "categories_bbl" :
               app == App::MBR ? "categories_osdmbr" : "categories";
   Rows rows;
-  for (size_t i = 0; i < groups.size(); ++i) rows.emplace_back(t(ns + "." + to_string(i + 1)));
+  int autoRow = -1;
+  for (size_t i = 0; i < groups.size(); ++i) {
+    if (std::any_of(groups[i].begin(), groups[i].end(), isTimer)) autoRow = int(i);
+    rows.emplace_back(t(ns + "." + to_string(i + 1)));
+  }
   bool keys = freeBoot(app) || bbl(app) || app == App::MBR;
   if (keys) rows.emplace_back(t(ns + "." + to_string(rows.size() + 1)));
   if (!bbl(app) && app != App::MBR) rows.emplace_back(t("menu_entries.edit_menu_entries"));
   int sel = 0;
   View categories{ns, doc.path, std::move(rows), {}, Scene::Editor};
   while (true) {
+    if (autoRow >= 0) {
+      auto &row = categories.rows[autoRow];
+      row.ticker = Ticker::Value;
+      const auto entries = doc.config.entries(app, autoSection());
+      row.removable = entries.front().hasAssignments();
+      row.setPreview(launchPreview(entries.front(), &row.value));
+      row.disabled = !row.value.empty() && entries.front().disabled(app);
+    }
     categories.hints = editorHints(label("enter"));
     Key k = menu(Page::Categories, categories, sel);
     if (k == Back) return;
+    if (k == Square && sel == autoRow && categories.rows[sel].removable)
+      doc.config.replace(app, autoSection(), {});
     if (k != OK) continue;
     if (sel < int(groups.size())) fields(groups[sel], categories.rows[sel].title);
     else if (sel == int(groups.size()) && keys) launches();
@@ -353,10 +399,13 @@ void UI::categories() {
   }
 }
 
-void UI::edit(const string &file) {
-  if (!prepareDevice(file, false)) return;
+bool UI::edit(const string &file) {
+  if (!prepareDevice(file, false)) return false;
   auto result = doc.open(app, file);
-  if (result != Read::Ok) return loadFailed(result, file);
+  if (result != Read::Ok) {
+    loadFailed(result, file);
+    return false;
+  }
   Config previous = settings;
   while (true) {
     categories();
@@ -379,6 +428,7 @@ void UI::edit(const string &file) {
   }
   if (app == App::Settings) apply(previous);
   doc = {};
+  return true;
 }
 
 } // namespace r3

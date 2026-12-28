@@ -1,4 +1,5 @@
 #include "ui.hpp"
+#include "layout.hpp"
 #include "transition.hpp"
 #include "button.hpp"
 #include "controls.hpp"
@@ -86,6 +87,7 @@ string languageData(const string &code) {
   return {std::istreambuf_iterator<char>(file), {}};
 }
 Key waitKey(const View &view, int selection) {
+  assert(view.scene != Scene::Dialog || view.title != "Remove");
   for (const auto &row : view.rows) assert(!starts(row.title, "+ "));
   screens.push_back(view.title);
   views.push_back(view);
@@ -182,6 +184,33 @@ void logoTiming() {
   assert(flip.pitch() == 0 && !flip.advance());
 }
 
+void menuLayout() {
+  const int modes[][3] = {{448, 12, 13}, {480, 13, 14}, {512, 14, 16}};
+  for (const auto &[height, editorRows, listRows] : modes) {
+    MenuLayout layout(height);
+    assert(layout.headerY + layout.offsetY == 28);
+    assert(layout.buttonsY + layout.offsetY == height - 41);
+    assert(layout.helperY + 31 == layout.buttonsY);
+    for (bool editor : {false, true}) {
+      for (bool summary : {false, true}) {
+        const auto [top, step, visible, first] = layout.list(editor, summary, 0, 0);
+        assert(first == 0 && top + layout.offsetY == (summary ? 118 : 78));
+        if (!summary) assert(visible == (editor ? editorRows : listRows));
+        assert(top + visible * step + 10 <= layout.helperY);
+        assert(top + (visible + 1) * step + 10 > layout.helperY);
+        for (int count : {1, visible, visible + 1, 50}) {
+          for (int sel = 0; sel < count; ++sel) {
+            int start = layout.list(editor, summary, count, sel).first;
+            assert(start >= 0 && start <= sel && sel < start + visible);
+            if (count <= visible) assert(start == 0);
+            else if (sel == count - 1) assert(start == count - visible);
+          }
+        }
+      }
+    }
+  }
+}
+
 void transitionGeometry() {
   for (bool horizontal : {false, true}) {
     for (bool back : {false, true}) {
@@ -199,10 +228,14 @@ void transitionGeometry() {
           assert(pivot.x == x && pivot.y == y);
         }
         // The rotating UI is inset from the framebuffer edges.
-        for (int x : {32, 608}) for (int y : {24, 400}) {
-          auto corner = rotation.project(x, y);
-          assert(corner.x >= -.001f && corner.x <= 640.001f);
-          assert(corner.y >= -.001f && corner.y <= 448.001f);
+        for (int height : {448, 480, 512}) {
+          MenuLayout layout(height);
+          assert(rotation.project(320, 224).y + layout.offsetY == height / 2);
+          for (int x : {32, 608}) for (int y : {layout.headerY - 4, layout.helperY + 24}) {
+            auto corner = rotation.project(x, y);
+            assert(corner.x >= -.001f && corner.x <= 640.001f);
+            assert(corner.y + layout.offsetY >= -.001f && corner.y + layout.offsetY <= height + .001f);
+          }
         }
       }
       auto center = start.project(320, 224);
@@ -318,6 +351,12 @@ void formats() {
   }
   for (auto code : {"en", "de", "fr", "pl", "pt", "es"}) {
     auto lang = Config::parse(languageData(code));
+    for (const auto &line : Config::parse(languageData("en")).lines) {
+      if (starts(line.key, "arg_presets.") || starts(line.key, "path_picker.")) {
+        const auto text = lang.get(line.key);
+        assert(!text.empty() && (text.find("%s") != string::npos) == (line.value.find("%s") != string::npos));
+      }
+    }
     assert(!lang.get("language_name").empty());
     assert(!lang.get("path_picker.dvd_hint").empty());
     assert(!lang.get("options_osdmenu.OSDSYS_boot.label").empty());
@@ -351,6 +390,10 @@ void organizedFiles() {
     }
   };
   for (auto app : {App::PS2BBL, App::PSX}) {
+    check(app, "LK_AUTO_E1=mass:/NHDDL.ELF\nARG_AUTO_E1=-GSM=fp1\nARG_AUTO_E1=-appId\n"
+               "ARG_AUTO_E1=-mode=usb\n# ARG_AUTO_E1=-dev9=NIC\nARG_AUTO_E1=game\n"
+               "LK_AUTO_E2=app\nARG_AUTO_E2=-titleid=1\nARG_AUTO_E2=other\n",
+          {"-mode=usb", "game", "-appId", "# ARG_AUTO_E1=-dev9=NIC", "-GSM=fp1", "LK_AUTO_E2", "other", "-titleid=1"});
     check(app, "# user file\nARG_R1_E2=-mode=mmce\nLK_R1_E2=b\nLK_R1_E1=a\n"
           "LK_AUTO_E10=last\nNAME_R1=Start\nLK_AUTO_E2=first\nload_irx_e2=test.irx\n"
           "KEY_READ_WAIT_TIME=1500\n# Keep this note\nvideo_mode = PAL\nunknown=abc=123",
@@ -370,6 +413,10 @@ void organizedFiles() {
           {"# [Global]", "OSDSYS_video_mode", "# [Disc and application launch modifiers]",
            "FastBoot", "# [Auto boot]", "pad_delay", "LK_Auto", "# [Launch keys]", "LK_R1", "# [Menu entries]"});
   for (auto app : {App::OSD, App::HOSD}) {
+    check(app, "name_OSDSYS_ITEM_1=App\npath1_OSDSYS_ITEM_1=a\narg_OSDSYS_ITEM_1=-gsm=fp2\n"
+               "arg_OSDSYS_ITEM_1=-dev9=NIC\narg_OSDSYS_ITEM_1=--kernel\narg_OSDSYS_ITEM_1=linux\n"
+               "arg_OSDSYS_ITEM_1=-patinfo\narg_OSDSYS_ITEM_1=-noflags\n",
+          {"--kernel", "linux", "-noflags", "-dev9=NIC", "-patinfo", "-gsm=fp2"});
     check(app, "name_OSDSYS_ITEM_10=X\r\npath1_OSDSYS_ITEM_10=dvd\r\npath2_OSDSYS_ITEM_1=b\r\narg_OSDSYS_ITEM_1=foo=bar\r\n"
           "OSDSYS_menu_x=320\r\nname_OSDSYS_ITEM_1=Game\r\npath1_OSDSYS_ITEM_1=a\r\n"
           "OSDSYS_video_mode=PAL\r\nOSDSYS_video_mode=NTSC\r\n",
@@ -401,7 +448,13 @@ void organizedFiles() {
     assert(cfg.serialize().find("# path1_OSDSYS_ITEM_1=old") != string::npos);
   }
   check(App::MBR, "boot_start_arg1=--opt\nboot_start=b\nboot_auto=$PSBBN\nboot_start=a\nprefer_bbn=1\n",
-        {"prefer_bbn", "# [Auto boot]", "boot_auto", "# [Launch keys]", "boot_start=b", "boot_start=a", "boot_start_arg1"});
+        {"prefer_bbn", "# [Auto boot]", "boot_auto", "boot_auto_arg1 = -dev9=NICHDD",
+         "# [Launch keys]", "boot_start=b", "boot_start=a", "boot_start_arg1"});
+  check(App::MBR, "boot_start=$PSBBN\nboot_start_arg1=-noflags\nboot_start_arg2=-gsm=fp1\n"
+                  "boot_start_arg3=-dev9=NIC\narg_boot_start=game\n# keep\nboot_start_arg5=-psxmode\n"
+                  "boot_auto=elf\n# boot_auto=$PSBBN\nboot_auto_arg1=-dev9=NIC\n",
+        {"boot_auto_arg1=-dev9=NIC", "boot_start_arg1 = game", "boot_start_arg2 = -dev9=NICHDD",
+         "# keep\nboot_start_arg3 = -psxmode", "boot_start_arg4 = -gsm=fp1", "boot_start_arg5 = -noflags"});
   check(App::Settings, "cross=ABABAB\nshow_ps2bbl=1\nscene_transition=cut\nvideo_mode=pal\n",
         {"# [Global]", "# [App visibility]", "# [Scene transitions]", "# [Colors]"});
   check(App::GSM, "SLUS_200.02=fp2:2\ndefault=fp1\n# SLUS_200.02=fp1\n",
@@ -573,27 +626,116 @@ void openTarget(App target) {
   if (!freeBoot(target)) presses.push_back(OK);
 }
 
-void leaveTarget(App target) {
-  if (target != App::Settings) {
-    if (!freeBoot(target) && !bbl(target)) presses.push_back(Back);
-    if (target != App::HOSD) presses.push_back(Back);
-  }
+void exitFromMain() {
   presses.insert(presses.end(), {Back, OK});
 }
 
-void editorSaves() {
-  auto edit = [](App app, const string &input, std::initializer_list<Key> script) {
-    disk.clear();
-    views.clear();
-    const auto file = locations(app, "mc0:/", true, true).front();
-    disk[file] = input;
-    openTarget(app);
-    presses.insert(presses.end(), script);
-    leaveTarget(app);
-    UI({"mc0:/", true, true}).run();
-    assert(presses.empty());
-    return disk.at(file);
+string edit(App app, const string &input, std::initializer_list<Key> script) {
+  disk.clear();
+  views.clear();
+  const auto file = locations(app, "mc0:/", true, true).front();
+  disk[file] = input;
+  openTarget(app);
+  presses.insert(presses.end(), script);
+  exitFromMain();
+  UI({"mc0:/", true, true}).run();
+  assert(presses.empty());
+  return disk.at(file);
+}
+
+void moveActions() {
+  auto checkArgumentMove = [] {
+    auto panel = std::find_if(views.begin(), views.end(), [](const View &view) {
+      return view.page == Page::Arguments && view.hasPopup();
+    });
+    assert(panel != views.end() && views.end() - panel >= 3);
+    assert(panel->popup.rows.at(0).title == "Move" && panel->popup.rows.at(1).title == "Insert");
+    assert(starts(panel[1].rows.at(0).title, "[Move] ") && panel[1].hints.cross == "Confirm");
+    assert(panel[2].rows.at(1).title == panel[1].rows[0].title && panel[2].hints.circle == "Cancel");
   };
+  const string items = "name_OSDSYS_ITEM_1=One\npath1_OSDSYS_ITEM_1=a\n# path2_OSDSYS_ITEM_1=b\n"
+                       "arg_OSDSYS_ITEM_1=opt\nname_OSDSYS_ITEM_3=Three\npath1_OSDSYS_ITEM_3=c\n"
+                       "name_OSDSYS_ITEM_4=Four\npath1_OSDSYS_ITEM_4=d\n";
+  auto saved = edit(App::OSD, items, {Up, OK, Square, OK, Up, Down, Down, Down, OK, Start, Back});
+  auto list = Config::parse(saved).entries(App::OSD, {Group::Menu});
+  assert(list.size() == 3 && list[0].name == "Three" && list[1].name == "Four");
+  assert(list[1].index == 3 && list[2].index == 4 && list[2].name == "One");
+  assert(list[2].slots.at(1).path.off && list[2].args.at(0).text == "opt");
+  auto panel = std::find_if(views.begin(), views.end(), [](const View &v) { return v.hasPopup(); });
+  assert(panel != views.end() && panel->popup.rows.at(0).title == "Move" && panel->popup.rows.at(1).title == "Insert entry");
+  assert(panel->popup.rows.at(2).title == "Insert separator");
+  assert(panel[1].hints.cross == "Confirm" && panel[1].hints.circle == "Cancel" && panel[1].hints.start.empty());
+  assert(panel[2].rows[0].title == "[Move] One" && panel[3].rows[1].title == "[Move] One");
+  assert(panel[5].rows[2].title == "[Move] One" && panel[5].hints.start == "Save");
+  assert(panel[6].rows[2].title == "One" && panel[6].hints.circle == "Back");
+
+  // Cancel restores the original selection. A second pickup via Square
+  // must grab the same item, and Cancel move leaves no pending save.
+  int before = writes;
+  assert(edit(App::HOSD, items, {Up, OK, Square, OK, Down, Down, Back, Square, OK, Down,
+                               Square, OK, Back, Back}) == items);
+  int pickups = 0;
+  bool cancel = false;
+  for (const auto &view : views) {
+    if (view.page != Page::MenuEntries) continue;
+    if (view.rows[0].title == "[Move] One") ++pickups;
+    if (view.hasPopup() && view.popup.rows.front().title == "Cancel move") cancel = true;
+  }
+  assert(cancel && pickups == 2 && writes == before);
+
+  // Closing Actions keeps the row held. Cancel preserves the earlier toggle.
+  saved = edit(App::OSD, items, {Up, OK, OK, Down, OK, Triangle, Square, OK, Down,
+                                 Square, Back, Back, Start, Back});
+  auto restored = Config::parse(saved).entries(App::OSD, {Group::Menu}).front();
+  assert(restored.slots[0].path.text == "a" && restored.slots[1].path.text == "b");
+  assert(restored.slots[0].path.off && restored.slots[1].path.off);
+
+  saved = edit(App::MBR, "boot_auto=a\nboot_auto=b\nboot_auto_arg1=x\nboot_auto_arg2=y\n",
+               {Up, OK, OK, Square, OK, Down, Down, OK, Down, OK, Square, OK, Down, Start, Back});
+  auto boot = Config::parse(saved).entries(App::MBR, {Group::Launch, "auto"}).front();
+  assert(boot.slots[0].path.text == "b" && boot.slots[1].path.text == "a");
+  assert(boot.args[0].text == "y" && boot.args[1].text == "x");
+  checkArgumentMove();
+
+  for (App app : {App::OSD, App::HOSD}) {
+    saved = edit(app, items + "arg_OSDSYS_ITEM_1=second\n",
+                 {Up, OK, OK, Up, OK, Square, OK, Down, Back, Back, Back, Back, Back});
+    checkArgumentMove();
+    assert(saved == items + "arg_OSDSYS_ITEM_1=second\n");
+  }
+
+  for (App app : {App::PS2BBL, App::PSX}) {
+    saved = edit(app, "NAME_TRIANGLE=Tools\nLK_TRIANGLE_E1=a\nARG_TRIANGLE_E1=opt\nLK_TRIANGLE_E2=b\n",
+                 {Up, OK, OK, Down, Square, OK, Up, Down, OK, Start, Back});
+    auto cfg = Config::parse(saved, app);
+    assert(cfg.get("NAME_TRIANGLE") == "Tools" && cfg.get("LK_TRIANGLE_E1") == "b");
+    assert(cfg.get("LK_TRIANGLE_E2") == "a" && cfg.get("ARG_TRIANGLE_E2") == "opt");
+    saved = edit(app, "LK_TRIANGLE_E1=a\n# ARG_TRIANGLE_E1=first\nARG_TRIANGLE_E1=second\n",
+                 {Up, OK, OK, Down, OK, Down, OK, Square, OK, Down, OK, Start, Back});
+    checkArgumentMove();
+    auto args = Config::parse(saved, app).entries(app, {Group::Launch, "TRIANGLE"}).front().slots[0].args;
+    assert(args.size() == 2 && args[0].text == "second" && args[1].text == "first" && args[1].off);
+    saved = edit(app, "LK_AUTO_E1=a\nARG_AUTO_E1=opt\nLK_AUTO_E3=b\n",
+                 {Down, OK, Down, Down, Square, OK, Up, Down, Down, Start, Back});
+    cfg = Config::parse(saved, app);
+    assert(cfg.get("LK_AUTO_E1").empty() && cfg.get("LK_AUTO_E2") == "b");
+    assert(cfg.get("LK_AUTO_E3") == "a" && cfg.get("ARG_AUTO_E3") == "opt");
+    saved = edit(app, "LOAD_IRX_E1=a.irx\nLOAD_IRX_E4=b.irx\n",
+                 {OK, Up, OK, Square, OK, Down, OK, Start, Back});
+    cfg = Config::parse(saved, app);
+    assert(cfg.get("LOAD_IRX_E1") == "b.irx" && cfg.get("LOAD_IRX_E4") == "a.irx");
+  }
+  for (App app : {App::FreeMC, App::FreeHD}) {
+    saved = edit(app, items, {Up, OK, OK, Down, Square, OK, Up, Down, Down, OK, Start, Back});
+    auto paths = Config::parse(saved).entries(app, {Group::Menu}).front().slots;
+    assert(paths.size() == 2 && paths[0].path.off && paths[0].path.text == "b" && paths[1].path.text == "a");
+    saved = edit(app, "FastBoot=1\nESR_Path_E1=a\n# ESR_Path_E2=b\n",
+                 {Down, Down, OK, Down, Square, OK, Up, Down, OK, Start, Back});
+    assert(saved.find("# ESR_Path_E1 = b") != string::npos && Config::parse(saved).get("ESR_Path_E2") == "a");
+  }
+}
+
+void editorSaves() {
   for (App app : {App::PS2BBL, App::PSX, App::FreeMC, App::FreeHD}) {
     const bool loader = bbl(app);
     const string key = loader ? "KEY_READ_WAIT_TIME" : "pad_delay";
@@ -632,7 +774,7 @@ void editorSaves() {
     }
   }
   auto saved = edit(App::GSM, "SLUS_200.02 = fp2:2\n# SLUS_200.02 = fp1\n",
-                    {Down, Down, Square, Down, OK, OK, Start, Back});
+                    {Down, Down, Square, Down, OK, Start, Back});
   assert(Config::parse(saved).get("SLUS_200.02") == "fp2:2" && saved.find("fp1") == string::npos);
   saved = edit(App::MBR, "boot_auto = $PSBBN\nboot_auto = mc0:/BOOT.ELF\nboot_auto_arg1 = -dev9=NIC\n",
                {Up, OK, Triangle, Start, Back});
@@ -645,9 +787,9 @@ void editorSaves() {
     assert(Config::parse(saved).get("name_OSDSYS_ITEM_1") == "App");
     for (const auto &view : views)
       if (view.page == Page::MenuEntries) assert(view.rows.front().disabled);
-    saved = edit(app, item, {Up, OK, OK, Down, OK, Square, Up, OK, OK, Start, Back});
+    saved = edit(app, item, {Up, OK, OK, Down, OK, Square, Up, OK, Start, Back});
     assert(saved.find("# name_OSDSYS_ITEM_1 = App") != string::npos && saved.find("path1_") == string::npos);
-    saved = edit(app, saved, {Up, OK, OK, Down, OK, OK, Down, Down, Down, OK, Start, Back});
+    saved = edit(app, saved, {Up, OK, OK, Down, OK, Up, Up, Up, Up, Up, OK, Start, Back});
     assert(Config::parse(saved).get("name_OSDSYS_ITEM_1") == "App");
     saved = edit(app, "name_OSDSYS_ITEM_1 = App\npath2_OSDSYS_ITEM_1 = fallback\n"
                       "path1_OSDSYS_ITEM_1 = first\n# path1_OSDSYS_ITEM_1 = alt\n"
@@ -697,7 +839,7 @@ void interface() {
   disk[file] = "OSDSYS_left_cursor=éx\n";
   views.clear();
   presses = {Down, Down, OK, OK, OK, Down, OK, Down, Down, Down, Down, Down, Down, Down, Down, Down, Down, Down,
-             OK, Up, Down, Triangle, R1, OK, R1, Square, Start, Start, Back, Back, Back, Back, OK};
+             OK, Up, Down, Triangle, R1, OK, R1, Square, Start, Start, Back, Back, OK};
   UI({"mc0:/", true, true}).run();
   assert(presses.empty());
   assert(views[2].background == int(App::OSD));
@@ -718,7 +860,7 @@ void interface() {
   assert(Config::parse(disk[file]).get("OSDSYS_left_cursor") == "!x");
 
   views.clear();
-  presses = {Down, Down, OK, OK, OK, Down, OK, Down, Down, Down, OK, Right, Up, OK, Start, Back, Back, Back, Back, OK};
+  presses = {Down, Down, OK, OK, OK, Down, OK, Down, Down, Down, OK, Right, Up, OK, Start, Back, Back, OK};
   UI({"mc0:/", true, true}).run();
   assert(views[10].title == views[11].title && views[11].title == views[14].title);
   assert(views[11].rows[3].digit == 0 && views[12].rows[3].digit == 1);
@@ -729,6 +871,10 @@ void interface() {
   for (int i = 3; i <= 8; ++i)
     assert(views[i].title == views[2].title && views[i].scene == Scene::Editor);
   assert(views[3].hints.square == "Channel" && views[3].rows.back().value == "R000 G000 B000");
+  assert(views[3].rows.back().swatch == 0 && views[3].rows.back().digit == 1);
+  assert(views[4].rows.back().swatch == 0x640000 && views[5].rows.back().digit == 6);
+  assert(views[7].rows.back().swatch == 0x640a00 && views[7].rows.back().swatchAlpha == 128);
+  assert(views[8].rows.back().swatch == 0x640a00 && views[8].rows.back().digit == -1);
   history.enter(views[1]);
   for (int i = 2; i <= 8; ++i) assert(!history.enter(views[i]));
   assert(Config::parse(disk["mc0:/r3configurator.cnf"]).get("background") == "640A00");
@@ -738,7 +884,7 @@ void interface() {
     views.clear();
     openTarget(App::GSM);
     presses.insert(presses.end(), {Select, Triangle, Back, Back, Triangle});
-    leaveTarget(App::GSM);
+    exitFromMain();
     UI({"mc0:/", true, true}).run();
     assert(presses.empty());
     const auto &id = views[7];
@@ -884,7 +1030,7 @@ void xfromLaunchPaths() {
                             "boot_start=cdrom\nboot_start_arg=-dkwdrv=xfrom0:/D.ELF\n"
                             "dvd_player_path=xfrom0:/dvd.elf\ndvd_esr_path=xfrom0:/esr.elf\n");
   assert(mbr.find("boot_auto=xfrom:/first.elf\nboot_auto=xfrom1:/second.elf") != string::npos);
-  assert(mbr.find("boot_start_arg=-dkwdrv=xfrom:/D.ELF") != string::npos);
+  assert(Config::parse(mbr).get("boot_start_arg1") == "-dkwdrv=xfrom:/D.ELF");
   assert(mbr.find("dvd_player_path=xfrom:/dvd.elf\ndvd_esr_path=xfrom:/esr.elf") != string::npos);
   auto psx = save(App::PSX, "lk_auto_e1=xfrom0:/boot.elf\nLK_R1_E1=xfrom0:/app.elf\n"
                             "ARG_R1_E1=xfrom0:/literal\nLOAD_IRX_E1=xfrom0:/mod.irx\n");
@@ -928,7 +1074,7 @@ void deviceLoading() {
   for (int i = 0; i < 2; ++i) {
     openTarget(App::HOSD);
     presses.push_back(Back);
-    leaveTarget(App::HOSD);
+    exitFromMain();
     UI({"mc0:/", true, true}).run();
     assert(presses.empty() && framesWaited == 24 && driverLoads == Strings{"hdd0"});
     const auto &view = loadingViews.at(0);
@@ -948,8 +1094,8 @@ void deviceLoading() {
     presses.insert(presses.end(), index, Down);
     presses.insert(presses.end(), {OK, Down, OK});
     if (!cancel) presses.push_back(Back);
-    presses.push_back(Back);
-    leaveTarget(App::PS2BBL);
+    presses.insert(presses.end(), {Back, Back}); // File and device pickers are still active.
+    exitFromMain();
     UI({"mc0:/", true, true}).run();
     assert(presses.empty() && driverLoads.back() == device);
     assert(framesWaited == (cancel ? 12 : 24));
@@ -977,11 +1123,16 @@ void deviceErrors() {
       presses.insert(presses.end(), {Down, OK});
     }
     const auto dialog = presses.size();
-    if (browse) presses.push_back(Back);
-    leaveTarget(target);
+    // Failed opens leave the existing pickers available for another attempt.
+    if (browse || target == App::GSM || target == App::HOSD) presses.push_back(Back);
+    if (target != App::Settings && target != App::HOSD) presses.push_back(Back);
+    exitFromMain();
     UI({target == App::Settings ? device + "/" : "mc0:/", true, true}).run();
     assert(presses.empty() && views.at(dialog).title == "Failed to load:");
     assert(views.at(dialog).page == Page::Notice && views.at(dialog).subtitle == expected);
+    const Page retry = target == App::Settings ? Page::Main : browse || target == App::GSM || target == App::HOSD
+                       ? Page::ConfigFile : Page::ConfigDevice;
+    assert(views.at(dialog + 1).page == retry);
     SceneHistory history;
     history.enter(views.at(dialog - 1));
     assert(!history.enter(views.at(dialog)) && !history.enter(views.at(dialog + 1)));
@@ -1011,15 +1162,15 @@ void deviceErrors() {
   disk[locations(App::FreeMC, "mc0:/", true, true).front()] = "# empty\n";
   views.clear();
   openTarget(App::FreeMC);
-  presses.insert(presses.end(), {Up, Up, OK, OK, OK, OK, Up, OK});
+  presses.insert(presses.end(), {Up, Up, OK, OK, Down, Down, Down, Down, Down, OK});
   const auto warning = presses.size();
-  presses.insert(presses.end(), {Back, Back, Back, Back});
-  leaveTarget(App::FreeMC);
+  presses.insert(presses.end(), {Back, Back, Back});
+  exitFromMain();
   UI({"mc0:/", true, true}).run();
   unavailable.clear();
   assert(presses.empty() && views.at(warning).page == Page::Notice);
   assert(views.at(warning).subtitle == "APA-formatted HDD");
-  assert(views.at(warning + 1).page == Page::Browser);
+  assert(views.at(warning + 1).page == Page::PathPicker);
   assert(writes == before);
   disk.clear();
 }
@@ -1034,10 +1185,11 @@ void deviceChoices() {
   assert(presses.empty() && views[3].rows.size() == 2);
   assert(views[3].rows[0].title == "Memory Card 2" && views[3].rows[1].title == "XFROM (PSX ONLY!)");
   assert(views[4].rows[0].title == "OSDMENU.CNF" && views[4].rows[1].title == "OSDGSM.CNF");
+  assert(views[5].page == Page::ConfigDevice && views[6].scene == Scene::Main);
 
   // One usable card on a retail console goes straight to the file choices.
   views.clear();
-  presses = {Down, OK, OK, Start, Back, Back, Back, OK};
+  presses = {Down, OK, OK, Start, Back, Back, OK};
   UI({"mc0:/", false, false}).run();
   assert(presses.empty() && views[2].title == "Which file?" && disk.count("mc1:/SYS-CONF/OSDMENU.CNF"));
 
@@ -1047,7 +1199,7 @@ void deviceChoices() {
     disk.clear();
     presses.assign(psx ? 6 : 5, Down);
     size_t which = presses.size() + 1;
-    presses.insert(presses.end(), {OK, OK, Down, OK, OK, Start, Back, Back, Back, OK});
+    presses.insert(presses.end(), {OK, OK, Down, OK, OK, Start, Back, Back, OK});
     UI({"usb1:/apps/", true, true}).run();
     assert(presses.empty());
     const auto &devices = views[which];
@@ -1060,6 +1212,7 @@ void deviceChoices() {
     const auto &choices = views[which + 1];
     assert(choices.rows.size() == 2 && choices.rows[1].title == "Browse CONFIG.INI (CWD)");
     assert(choices.rows[0].title == (psx ? "mc1:/SYS-CONF/PSXBBL.INI" : "mc1:/SYS-CONF/PS2BBL.INI"));
+    assert(choices.rows[0].ticker == Ticker::Title && choices.rows[1].ticker == Ticker::None);
     assert(listed == Strings{"mc1:/"} && disk.count("mc1:/CONFIG.INI"));
   }
   // Back restores the selected folder, and a second Enter reopens it.
@@ -1067,14 +1220,17 @@ void deviceChoices() {
   disk.clear();
   views.clear();
   presses.assign(5, Down);
-  presses.insert(presses.end(), {OK, OK, Down, OK, Down, OK, Back, OK, OK, Start, Back, Back, Back, OK});
+  presses.insert(presses.end(), {OK, OK, Down, OK, Down, OK, Back, OK, OK, Start, Back, Back, OK});
   UI({"usb1:/apps/", true, true}).run();
   const Strings expected = {"mc1:/", "mc1:/PROFILE/", "mc1:/", "mc1:/PROFILE/"};
   assert(presses.empty() && listed == expected && disk.count("mc1:/PROFILE/CONFIG.INI"));
   SceneHistory history;
   Strings folders;
   for (const auto &view : views)
-    if (history.enter(view) && view.page == Page::Browser) folders.push_back(view.title);
+    if (history.enter(view) && view.page == Page::Browser) {
+      folders.push_back(view.title);
+      for (const auto &row : view.rows) assert(row.ticker == Ticker::Title);
+    }
   assert(folders == expected);
 
   cards[1] = false;
@@ -1103,7 +1259,7 @@ void launchLists() {
     size_t automatic = presses.size();
     presses.insert(presses.end(), bbl(target) ? 4 : 3, Down);
     presses.insert(presses.end(), {L1, Start, Back});
-    leaveTarget(target);
+    exitFromMain();
     UI({"mc0:/", true, true}).run();
     assert(presses.empty());
     if (bbl(target)) {
@@ -1115,6 +1271,10 @@ void launchLists() {
     assert(views[buttons].rows.back().icon == "start" && views[buttons].rows.back().triangle.empty());
     assert(views[automatic].rows.size() == (bbl(target) ? 12 : 4));
     assert(views[automatic].rows[bbl(target) ? 4 : 3].title == "mc0:/BOOT.ELF");
+    if (bbl(target)) {
+      assert(views[automatic].rows[2].value == "(0 args)");
+      assert(views[automatic].rows[4].value == "(1 arg)" && views[automatic].rows[4].inlineValue);
+    } else assert(views[automatic].rows[3].value.empty());
     auto saved = Config::parse(disk[file]);
     assert(saved.get("LK_" + prefix + "_E3").empty());
     assert(saved.get("LK_" + prefix + "_E2") == "mc0:/BOOT.ELF");
@@ -1122,7 +1282,349 @@ void launchLists() {
   }
 }
 
+void removeLaunchAssignments() {
+  for (App app : {App::FreeMC, App::FreeHD, App::PS2BBL, App::PSX, App::MBR}) {
+    const bool mbr = app == App::MBR;
+    const string keep = mbr ? "boot_select=keep\n" : "LK_Circle_E1=keep\n";
+    const string timer = mbr ? "prefer_bbn=1\n" : bbl(app) ? "KEY_READ_WAIT_TIME=4000\n" : "pad_delay=2000\n";
+    string data = "# user comment\n" + timer + keep;
+    if (mbr) {
+      data += "boot_auto=gone\nboot_auto=gone2\n# boot_auto_arg1=gone\n"
+              "# boot_start=gone\n## boot_start=gone2\n# arg_boot_start=gone\n# boot_start_arg2=gone\n";
+    } else {
+      data += "LK_Auto_E1=gone\n# LK_Auto_E1=gone2\nLK_Auto_E3=gone3\n"
+              "# LK_Triangle_E1=gone\n## LK_Triangle_E1=gone2\n# LK_Triangle_E3=gone3\n";
+      if (bbl(app)) data += "NAME_AUTO=gone\nARG_AUTO_E1=gone\n# ARG_AUTO_E3=gone\n"
+                            "# NAME_TRIANGLE=gone\n## NAME_TRIANGLE=gone2\n# ARG_TRIANGLE_E1=gone\n";
+    }
+    // Remove immediately, then try Square again on the cleared assignment.
+    // The other key and the timer must survive both removals.
+    const int before = writes;
+    string saved;
+    if (mbr)
+      saved = edit(app, data, {Up, OK, Square, Square, Down, Square, Start, Back});
+    else if (bbl(app))
+      saved = edit(app, data, {Down, Square, Square, Down, OK, Square, Start, Back});
+    else
+      saved = edit(app, data, {Up, Up, Up, Square, Square, Down, OK, Square, Start, Back});
+    assert(writes == before + 1 && saved.find("gone") == string::npos);
+    assert(saved.find(keep) != string::npos && saved.find(timer) != string::npos);
+    assert(saved.find("# user comment") != string::npos);
+    int removals = 0;
+    for (size_t i = 0; i + 1 < views.size(); ++i) {
+      if (views[i].hints.square != "Remove") continue;
+      assert(views[i + 1].page == views[i].page && !views[i + 1].hasPopup());
+      assert(views[i + 1].hints.square.empty() && views[i + 1].hints.start == "Save");
+      ++removals;
+    }
+    assert(removals == 2);
+  }
+
+  // Names or arguments alone are still removable. Discard leaves the file untouched.
+  const string orphan = "boot_auto_arg1=orphan\n";
+  assert(edit(App::MBR, orphan, {Up, OK, Square, Back, Back, Triangle}) == orphan);
+  assert(edit(App::MBR, orphan, {Up, OK, Square, Start, Back}).empty());
+  assert(edit(App::PS2BBL, "# NAME_AUTO=orphan\n", {Down, Square, Start, Back}).empty());
+  assert(edit(App::PSX, "NAME_TRIANGLE=orphan\n", {Up, OK, Square, Start, Back}).empty());
+
+  // Choosing Remove in Actions also completes the edit in one step.
+  assert(edit(App::FreeMC, "LK_Auto_E1=one\n", {Down, Down, Down, OK, Down, Square, OK, Start, Back}).empty());
+  assert(edit(App::PS2BBL, "LOAD_IRX_E1=mod.irx\n", {OK, Up, OK, Square, Up, OK, Start, Back}).empty());
+  assert(edit(App::OSD, "name_OSDSYS_ITEM_1=App\npath1_OSDSYS_ITEM_1=one\n",
+              {Up, OK, Square, Up, OK, Start, Back}).empty());
+}
+
+Strings dimParts(const Row &row) {
+  Strings parts;
+  size_t last = 0;
+  for (const auto &span : row.dimHelp) {
+    assert(last <= span.start && span.start < span.end && span.end <= row.help.size());
+    parts.push_back(row.help.substr(span.start, span.end - span.start));
+    last = span.end;
+  }
+  return parts;
+}
+
+void launchPreviews() {
+  for (App app : {App::FreeMC, App::FreeHD, App::PS2BBL, App::PSX}) {
+    const bool loader = bbl(app);
+    string data = "LK_TRIANGLE_E3=third\n# LK_TRIANGLE_E2=skip\nLK_TRIANGLE_E1=first\n"
+                  "# LK_CIRCLE_E1=skip\nLK_CIRCLE_E2=second\nLK_CIRCLE_E3=\n"
+                  "# LK_CROSS_E1=disabled\n# LK_CROSS_E2=disabled2\n"
+                  "LK_AUTO_E3=third\n# LK_AUTO_E2=skip\nLK_AUTO_E1=first\n";
+    if (loader) data += "ARG_TRIANGLE_E1=-mode=mmce\n# ARG_TRIANGLE_E1=skip\nARG_TRIANGLE_E2=skip\n"
+                        "ARG_TRIANGLE_E3=-mode=usb\nARG_CIRCLE_E1=skip\nARG_CIRCLE_E2=ok\n"
+                        "ARG_CIRCLE_E3=orphan\n# ARG_CROSS_E1=skip\n"
+                        "ARG_AUTO_E1=-mode=mmce\n# ARG_AUTO_E1=skip\nARG_AUTO_E2=skip\nARG_AUTO_E3=-mode=usb\n"
+                        "NAME_SQUARE=Games\nLK_SQUARE_E1=a\nLK_SQUARE_E2=b\n";
+    const string expected = loader ? "first -mode=mmce skip → skip skip → third -mode=usb" : "first → skip → third";
+    const Strings dim = loader ? Strings{"skip", " → ", "skip", "skip"} : Strings{" → ", "skip"};
+    auto saved = loader ? edit(app, data, {Up, OK, Back, Up, OK, Back, Back})
+                        : edit(app, data, {Up, Up, OK, Back, Up, OK, Back, Back});
+    assert(saved == data);
+    for (Page page : {Page::LaunchKeys, Page::Categories, Page::Fields}) {
+      auto view = std::find_if(views.begin(), views.end(), [=](const View &v) { return v.page == page; });
+      assert(view != views.end());
+      const auto &rows = view->rows;
+      if (page == Page::LaunchKeys) {
+        assert(rows[1].ticker == Ticker::Title);
+        assert(rows[0].title == (loader ? "first" : "Multiple") && rows[0].help == expected);
+        assert(dimParts(rows[0]) == dim);
+        assert(rows[1].title == "second" && rows[1].help == (loader ? "skip skip → second ok" : "skip → second"));
+        assert(rows[2].disabled && rows[2].title == (loader ? "disabled" : "Multiple"));
+        assert(rows[2].help == (loader ? "disabled skip → disabled2" : "disabled → disabled2"));
+        assert(dimParts(rows[2]) == Strings{rows[2].help});
+        if (loader) assert(rows[3].title == "Games" && rows[3].help == "a → b");
+        assert(rows.back().title == "(empty)" && rows.back().help.empty());
+      } else if (page == Page::Categories) {
+        const auto &automatic = rows[loader ? 1 : 3];
+        assert(automatic.ticker == Ticker::Value);
+        assert(automatic.value == "Multiple" && automatic.help == expected);
+        assert(dimParts(automatic) == dim);
+      } else {
+        const int first = loader ? 2 : 1;
+        assert(rows[first].ticker == Ticker::Title);
+        if (loader) assert(rows[1].help == expected);
+        assert(rows[first].help == (loader ? "Args: -mode=mmce, skip" : "first"));
+        assert(rows[first + 1].disabled && rows[first + 1].help == (loader ? "Args: skip" : "skip"));
+        assert(dimParts(rows[first + 1]) == Strings{rows[first + 1].help});
+        assert(rows[first + 2].help == (loader ? "Args: -mode=usb" : "third"));
+      }
+    }
+  }
+  auto preview = [](App app, const string &data) -> const Rows & {
+    assert(edit(app, data, {Up, OK, Back, Back}) == data);
+    const Page page = app == App::MBR ? Page::LaunchKeys : Page::MenuEntries;
+    auto view = std::find_if(views.begin(), views.end(), [=](const View &v) { return v.page == page; });
+    assert(view != views.end());
+    return view->rows;
+  };
+  for (App app : {App::OSD, App::HOSD}) {
+    const auto &rows = preview(app,
+        "name_OSDSYS_ITEM_1=Games\npath4_OSDSYS_ITEM_1=mc1:/FOUR.ELF\n"
+        "path2_OSDSYS_ITEM_1=mmce0:/NHDDL.ELF -mode=mmce\npath1_OSDSYS_ITEM_1=mc0:/ONE.ELF\n"
+        "path3_OSDSYS_ITEM_1=usb:/NHDDL.ELF -mode=usb\n"
+        "name_OSDSYS_ITEM_2=Tools\n# path1_OSDSYS_ITEM_2=skip\npath2_OSDSYS_ITEM_2=\n"
+        "path3_OSDSYS_ITEM_2=mc0:/TOOLS.ELF\narg_OSDSYS_ITEM_2=-appid\n"
+        "# arg_OSDSYS_ITEM_2=skip\narg_OSDSYS_ITEM_2=-noflags\n"
+        "# name_OSDSYS_ITEM_3=Hidden\n# path1_OSDSYS_ITEM_3=skip\n# arg_OSDSYS_ITEM_3=skip\n");
+    assert(rows[0].title == "Games");
+    assert(rows[0].help == "mc0:/ONE.ELF → mmce0:/NHDDL.ELF -mode=mmce → usb:/NHDDL.ELF -mode=usb → mc1:/FOUR.ELF");
+    assert(rows[1].help == "skip → mc0:/TOOLS.ELF | args: -appid skip -noflags");
+    assert((dimParts(rows[1]) == Strings{"skip", "skip"}));
+    assert(rows[2].disabled && rows[2].help == "skip skip" && dimParts(rows[2]) == Strings{"skip skip"});
+  }
+  const auto &rows = preview(App::MBR,
+      "boot_auto=mc1:/B.ELF\nboot_auto=mc0:/A.ELF\nboot_auto_arg1=-appid\n# boot_auto_arg2=skip\n"
+      "# boot_start=skip\nboot_start=\nboot_start=$PSBBN\nboot_start_arg1=-dev9=NICHDD\n"
+      "boot_select=a\nboot_select=b\nboot_select=c\n# boot_circle=skip\n# boot_circle_arg1=skip\n"
+      "boot_cross_arg1=orphan\n");
+  assert(rows[0].title == "Auto: (2 entries) (1 arg)" && rows[0].help == "mc1:/B.ELF → mc0:/A.ELF | args: -appid skip");
+  assert(dimParts(rows[0]) == Strings{"skip"});
+  assert(rows[1].title == "PlayStation Broadband Navigator");
+  assert(rows[1].help == "skip → PlayStation Broadband Navigator | args: -dev9=NICHDD");
+  assert(dimParts(rows[1]) == Strings{"skip"});
+  assert(rows[2].icon == "select" && rows[2].title == "(3 entries) (0 args)" && rows[2].help == "a → b → c");
+  assert(rows[3].title == "(empty)" && !rows[3].help.empty());
+  assert(rows[4].disabled && rows[4].title == "skip" && rows[4].help == "skip skip" && rows[5].help.empty());
+  assert(dimParts(rows[4]) == Strings{rows[4].help});
+  const auto &off = preview(App::MBR, "# boot_auto=a\n# boot_auto=b\n# boot_auto_arg1=-appid\n").front();
+  assert(off.disabled && off.title == "Auto: (2 entries) (1 arg)" && off.help == "a → b | args: -appid");
+  assert(dimParts(off) == Strings{off.help});
+  assert(preview(App::MBR, "boot_auto=\n").front().title == "Auto: (empty)");
+  const auto &start = preview(App::MBR,
+      "boot_start=a\n# boot_start=skip\nboot_start=\nboot_start=b\n"
+      "boot_start_arg1=-appid\n# boot_start_arg2=skip\nboot_start_arg3=\nboot_start_arg4=-noflags\n").at(1);
+  assert(start.icon == "start" && start.title == "(2 entries) (2 args)");
+  assert(start.help == "a → skip → b | args: -appid skip -noflags");
+  assert((dimParts(start) == Strings{" → ", "skip", "skip"}));
+}
+
+void pathLists() {
+  auto first = [](Page page) -> const View & {
+    auto view = std::find_if(views.begin(), views.end(), [page](const View &v) { return v.page == page; });
+    assert(view != views.end());
+    return *view;
+  };
+  for (App app : {App::OSD, App::HOSD, App::MBR}) {
+    const bool mbr = app == App::MBR;
+    auto openPaths = [&](const string &data) -> const Rows & {
+      auto saved = mbr ? edit(app, data, {Up, OK, OK, Down, Back, Back, Back})
+                       : edit(app, data, {Up, OK, OK, Down, OK, Down, Back, Back, Back, Back});
+      assert(saved == data);
+      return first(Page::Paths).rows;
+    };
+    const string args = mbr ? "boot_auto_arg1=-appid\n# boot_auto_arg2=skip\nboot_auto_arg3=\nboot_auto_arg4=-noflags\n"
+                            : "arg_OSDSYS_ITEM_1=-appid\n# arg_OSDSYS_ITEM_1=skip\narg_OSDSYS_ITEM_1=\narg_OSDSYS_ITEM_1=-noflags\n";
+    const string name = mbr ? "" : "name_OSDSYS_ITEM_1=Tools\n";
+    const string path = mbr ? "boot_auto=" : "path1_OSDSYS_ITEM_1=";
+    const string fallback = mbr ? "boot_auto=b\n# boot_auto=c\nboot_auto=\n"
+                                : "path2_OSDSYS_ITEM_1=b\n# path3_OSDSYS_ITEM_1=c\npath4_OSDSYS_ITEM_1=\n";
+    const auto &rows = openPaths(name + path + "a\n" + fallback + args);
+    assert(rows.at(0).help == "Args: -appid, skip, -noflags" && rows[0].value.empty());
+    assert(rows.at(1).help == rows[0].help && rows.at(2).help == rows[0].help && rows.at(3).help.empty());
+    assert(dimParts(rows[0]) == Strings{"skip"} && dimParts(rows[2]) == Strings{rows[2].help});
+    assert(openPaths(name + path + "dvd\n" + args)[0].help == " Starts the DVD Player or an ESR launcher.");
+    assert(openPaths(name + path + "cdrom\n" + args)[0].help == "Args: -appid, skip, -noflags");
+    assert(openPaths(name + path + "cdrom\n" + (mbr ? "# boot_auto_arg1=skip\n" : "# arg_OSDSYS_ITEM_1=skip\n"))
+               [0].help == "Args: skip");
+    assert(openPaths(name + path + "cdrom\n")[0].help == "Launch the disc with this entry's disc settings.");
+  }
+  const string start = "boot_start=$PSBBN\nboot_start_arg1=-dev9=NICHDD\n";
+  assert(edit(App::MBR, start, {Up, OK, Down, OK, Back, Back, Back}) == start);
+  assert(first(Page::Paths).rows.at(0).help == "Args: -dev9=NICHDD");
+  for (App app : {App::PS2BBL, App::PSX}) {
+    const string slots =
+        "LK_TRIANGLE_E1=one.elf\nARG_TRIANGLE_E1=-mode=usb\n# ARG_TRIANGLE_E1=skip\n"
+        "ARG_TRIANGLE_E1=\nARG_TRIANGLE_E1=-video=480p\n"
+        "LK_TRIANGLE_E2=two.elf\n# ARG_TRIANGLE_E2=skip\n# LK_TRIANGLE_E3=three.elf\nARG_TRIANGLE_E3=skip\n"
+        "LK_AUTO_E1=auto.elf\nARG_AUTO_E1=-dev9=NICHDD\n# ARG_AUTO_E1=skip\nARG_AUTO_E1=-titleid=SCPN_601.60\n"
+        "LK_AUTO_E2=other.elf\n# ARG_AUTO_E2=skip\n";
+    assert(edit(app, slots, {Up, OK, OK, Down, Down, Down, Back, Back, Up, OK, Down, Down, Back, Back}) == slots);
+    const auto &launch = first(Page::Paths);
+    assert(launch.titleIcon == "triangle" && launch.title == "- Launch Key");
+    assert(launch.rows[1].help == "Args: -mode=usb, skip, -video=480p");
+    assert(dimParts(launch.rows[1]) == Strings{"skip"});
+    assert(launch.rows[2].help == "Args: skip" && launch.rows[3].help == "Args: skip");
+    assert(dimParts(launch.rows[2]) == Strings{"skip"} && dimParts(launch.rows[3]) == Strings{"Args: skip"});
+    const auto &autoRows = first(Page::Fields).rows;
+    assert(autoRows[2].help == "Args: -dev9=NICHDD, skip, -titleid=SCPN_601.60");
+    assert(autoRows[3].help == "Args: skip" && dimParts(autoRows[3]) == Strings{"skip"});
+
+    const string data = "LK_TRIANGLE_E1=mc0:/A.ELF\nARG_TRIANGLE_E1=one\n# ARG_TRIANGLE_E1=two\n"
+                        "LK_TRIANGLE_E2=\nARG_TRIANGLE_E3=orphan\n";
+    assert(edit(app, data, {Up, OK, OK, Down, OK, Back, Back, Back, Back}) == data);
+    const auto &rows = first(Page::Paths).rows;
+    assert(rows.size() == 4 && rows[1].title == "mc0:/A.ELF" && rows[1].value == "(2 args)");
+    assert(rows[1].ticker == Ticker::Title && first(Page::SlotOptions).rows[0].ticker == Ticker::Title);
+    assert(rows[1].help == "Args: one, two" && dimParts(rows[1]) == Strings{"two"} && rows[3].help.empty());
+    assert(rows[2].title == "(empty)" && rows[2].value == "(0 args)");
+    assert(rows[3].title == "(not set)" && rows[3].value == "(1 arg)");
+    assert(first(Page::SlotOptions).rows[1].title == "Arguments: 2");
+    // E2 exists in the file even though its path is blank. It gets the
+    // same two-row editor as a populated slot, and remains E2 on save.
+    auto filled = edit(app, data, {Up, OK, OK, Down, Down, OK, OK, Down, OK, OK, Back,
+                                   Down, OK, Down, OK, Back, Start, Back});
+    const auto &detail = first(Page::SlotOptions);
+    assert(detail.titleIcon == "triangle" && detail.title == "- E2" && detail.rows[0].title == "Path: (empty)");
+    assert(detail.rows[1].title == "Arguments: 0");
+    const auto filledConfig = Config::parse(filled, app);
+    assert(filledConfig.get("LK_TRIANGLE_E2") == "mc0:/BOOT.ELF");
+    assert(filledConfig.get("ARG_TRIANGLE_E2") == "-appid" && filledConfig.get("ARG_TRIANGLE_E3") == "orphan");
+    assert(std::any_of(views.begin(), views.end(), [](const View &v) {
+      return v.page == Page::SlotOptions && v.rows[0].title == "Path: mc0:/BOOT.ELF" &&
+             v.rows[1].title == "Arguments: 1" && v.hints.start == "Save";
+    }));
+    // Inserting from Actions opens the new path's editor after choosing the ELF.
+    auto inserted = edit(app, "LK_TRIANGLE_E1=first\n", {Up, OK, OK, Down, Square, OK,
+                         Down, OK, OK, Back, Down, OK, Down, OK, Start, Back});
+    assert(first(Page::SlotOptions).titleIcon == "triangle" && first(Page::SlotOptions).title == "- E2");
+    assert(Config::parse(inserted, app).get("ARG_TRIANGLE_E2") == "-appid");
+    auto automatic = edit(app, "# empty\n", {Down, OK, Down, Down, Down, Down, OK,
+                          Down, OK, OK, Back, Down, OK, Down, OK, Start, Back});
+    assert(first(Page::SlotOptions).titleIcon.empty() && first(Page::SlotOptions).title == "AUTO - E3");
+    assert(Config::parse(automatic, app).get("ARG_AUTO_E3") == "-appid");
+    // Deleting the only path leaves Name as the sole row. Confirm on
+    // that row starts a new path without opening the name keyboard.
+    auto replaced = edit(app, "NAME_TRIANGLE=Tools\nLK_TRIANGLE_E1=first\n",
+                         {Up, OK, OK, Down, OK, Square, OK, Down, OK, OK, Back, Start, Back});
+    assert(Config::parse(replaced, app).get("NAME_TRIANGLE") == "Tools");
+    assert(Config::parse(replaced, app).get("LK_TRIANGLE_E1") == "mc0:/BOOT.ELF");
+    assert(std::any_of(views.begin(), views.end(), [](const View &v) {
+      return v.page == Page::Paths && v.rows.size() == 1 && v.rows[0].title == "Name: Tools";
+    }));
+    const string disc = "LK_TRIANGLE_E1=$CDVD_NO_PS2LOGO\nARG_TRIANGLE_E1=-nologo\n";
+    assert(edit(app, disc, {Up, OK, OK, Down, OK, Back, Back, Back, Back}) == disc);
+    assert(first(Page::SlotOptions).rows.at(1).title == "Launch disc options (1)");
+
+    // Fill the original E3, including its arguments, without creating an E1.
+    auto saved = edit(app, "LK_TRIANGLE_E3=\nARG_TRIANGLE_E3=one\n",
+                      {Up, OK, OK, Down, OK, OK, Down, OK, OK, Back, Start, Back});
+    const auto cfg = Config::parse(saved, app);
+    assert(cfg.get("LK_TRIANGLE_E3") == "mc0:/BOOT.ELF" && cfg.get("ARG_TRIANGLE_E3") == "one");
+    assert(saved.find("LK_TRIANGLE_E1") == string::npos);
+    assert(first(Page::Paths).rows[1].value == "(1 arg)");
+
+    int before = writes;
+    assert(edit(app, "# empty\n", {OK, Up, OK, Back, Back, Back}) == "# empty\n");
+    assert(first(Page::PathPicker).title == "Choose device" && writes == before);
+    assert(std::none_of(views.begin(), views.end(), [](const View &v) { return v.page == Page::Paths; }));
+  }
+  for (App app : {App::OSD, App::HOSD}) {
+    int before = writes;
+    assert(edit(app, "# empty\n", {Up, OK, OK, Back, Back, Back}) == "# empty\n");
+    assert(first(Page::MenuEntries).rows.at(0).title == "Insert entry" && writes == before);
+    assert(first(Page::PathPicker).title == "Choose device");
+    auto created = edit(app, "# empty\n", {Up, OK, OK, Down, OK, OK, Back, OK, OK, Start, Start, Back});
+    assert(Config::parse(created).get("name_OSDSYS_ITEM_1") == "1");
+    assert(Config::parse(created).get("path1_OSDSYS_ITEM_1") == "mc0:/BOOT.ELF");
+    const string item = "name_OSDSYS_ITEM_1=App\npath1_OSDSYS_ITEM_1=mc0:/A.ELF\narg_OSDSYS_ITEM_1=one\n";
+    auto saved = edit(app, item, {Up, OK, OK, Down, OK, Square, Up, OK,
+                                  OK, Down, OK, OK, Back, Start, Back});
+    assert(first(Page::Paths).rows[0].value.empty());
+    assert(first(Page::MenuEntry).summary.find("1 arg(s)") != string::npos);
+    auto empty = std::find_if(views.begin(), views.end(), [](const View &v) {
+      return v.page == Page::MenuEntry && v.summary == "Paths: none, args: 1 arg(s)";
+    });
+    assert(empty != views.end() && empty[1].page == Page::PathPicker);
+    const auto cfg = Config::parse(saved);
+    assert(cfg.get("path1_OSDSYS_ITEM_1") == "mc0:/BOOT.ELF" && cfg.get("arg_OSDSYS_ITEM_1") == "one");
+
+    // Square opens a draft in the entry editor. Cancelling the two empty
+    // pickers and backing out must not insert a row or renumber the file.
+    before = writes;
+    const string sparse = item + "name_OSDSYS_ITEM_5=Last\npath1_OSDSYS_ITEM_5=mc1:/B.ELF\n";
+    assert(edit(app, sparse, {Up, OK, Square, Down, OK, Down, OK, Back, Down, OK, Back, Back, Back, Back}) == sparse);
+    assert(writes == before);
+    const auto &draft = first(Page::MenuEntry);
+    assert(draft.subtitle == "Name: (name not defined)" && draft.hints.start.empty());
+    assert(draft.rows.size() == 3 && draft.rows[0].title == "Edit name" && draft.rows[1].title == "Paths" &&
+           draft.rows[2].title == "Arguments");
+    for (const auto &v : views) {
+      assert(v.page != Page::Paths && v.page != Page::Arguments && v.scene != Scene::Keyboard);
+      if (v.page == Page::MenuEntries) assert(v.rows.size() == 2);
+    }
+    // Edit name, choose a path, then add an argument without reselecting
+    // the draft in the menu list. Save directly from the nested editor.
+    saved = edit(app, item, {Up, OK, Square, OK, OK, OK, Start, Down, OK, Down, OK, OK, Back,
+                             Back, Down, OK, Down, OK, Start, Back});
+    const auto inserted = Config::parse(saved, app);
+    assert(inserted.get("name_OSDSYS_ITEM_2") == "1" && inserted.get("path1_OSDSYS_ITEM_2") == "mc0:/BOOT.ELF");
+    assert(inserted.get("arg_OSDSYS_ITEM_2") == "-appid" && inserted.get("arg_OSDSYS_ITEM_1") == "one");
+
+    // Insert fills the first vacant assignment, preserving the fallback
+    // and the arguments shared by both paths.
+    saved = edit(app, item + "path2_OSDSYS_ITEM_1=\npath3_OSDSYS_ITEM_1=mc1:/last.elf\n",
+                 {Up, OK, OK, Down, OK, Square, Down, OK, Down, OK, OK, Back, Start, Back});
+    const auto filled = Config::parse(saved, app);
+    assert(filled.get("path2_OSDSYS_ITEM_1") == "mc0:/BOOT.ELF");
+    assert(filled.get("path3_OSDSYS_ITEM_1") == "mc1:/last.elf" && filled.get("arg_OSDSYS_ITEM_1") == "one");
+    assert(saved.find("path4_OSDSYS_ITEM_1") == string::npos);
+  }
+  const string argsOnly = "boot_auto_arg1=one\n";
+  auto saved = edit(App::MBR, argsOnly, {Up, OK, OK, OK, Down, OK, OK, Back, Start, Back});
+  const auto &rows = first(Page::Paths).rows;
+  assert(rows[0].title == "Add path" && rows.at(1).title == "Arguments (1)");
+  assert(Config::parse(saved).get("boot_auto") == "mc0:/BOOT.ELF" && saved.find("one") != string::npos);
+}
+
 void navigation() {
+  // The heading follows the physical launch key even when Circle is Cancel.
+  for (App app : {App::FreeMC, App::FreeHD, App::MBR, App::PS2BBL, App::PSX}) {
+    if (freeBoot(app))
+      edit(app, "LK_Circle_E1=game\n", {Up, Up, OK, Down, OK, Back, Back, Back});
+    else if (app == App::MBR)
+      edit(app, "boot_circle=game\n", {Up, OK, Down, Down, Down, Down, OK, Back, Back, Back});
+    else
+      edit(app, "LK_CIRCLE_E1=game\n", {Up, OK, Down, OK, Down, OK, Back, Back, Back, Back});
+    auto heading = std::find_if(views.begin(), views.end(), [](const View &v) { return v.page == Page::Paths; });
+    assert(heading != views.end() && heading->titleIcon == "circle" && heading->title == "- Launch Key");
+    if (bbl(app)) {
+      auto detail = std::find_if(views.begin(), views.end(), [](const View &v) { return v.page == Page::SlotOptions; });
+      assert(detail != views.end() && detail->titleIcon == "circle" && detail->title == "- E1");
+    }
+  }
+
   // Travel through the real UI and verify both directions, including same-title pages.
   for (App app : {App::FreeMC, App::FreeHD, App::MBR, App::PS2BBL, App::PSX}) {
     disk.clear();
@@ -1131,23 +1633,56 @@ void navigation() {
     openTarget(app);
     presses.insert(presses.end(), freeBoot(app) ? 2 : 1, Up);
     presses.insert(presses.end(), {OK, OK});
-    size_t paths = presses.size();
-    if (bbl(app)) presses.push_back(Down); // Skip the name row.
-    presses.push_back(OK);
     size_t picker = presses.size();
-    presses.insert(presses.end(), {Back, Back, Back, Back});
-    leaveTarget(app);
+    presses.insert(presses.end(), 3, Back);
+    exitFromMain();
     UI({"mc0:/", true, true}).run();
     assert(presses.empty());
     SceneHistory history;
-    assert(views[paths - 1].page == Page::LaunchKeys);
-    history.enter(views[paths - 1]);
-    assert(views[paths].page == Page::Paths && history.enter(views[paths]));
-    if (bbl(app)) assert(!history.enter(views[paths + 1]));
-    assert(views[picker].title == views[paths].title);
+    assert(views[picker - 1].page == Page::LaunchKeys);
+    history.enter(views[picker - 1]);
+    assert(views[picker].title == "Choose device");
+    assert(views[picker].rows.at(0).title == "Enter path manually");
+    assert(views[picker].rows.at(1).title == "Memory Card 1");
+    if (bbl(app)) assert(views[picker].rows.at(1).help.find(app == App::PSX ? "PSXBBL" : "PS2BBL") != string::npos);
+    for (const auto &row : views[picker].rows)
+      if (row.title == "Credits" || row.title == "Poweroff" || row.title == "OSDSYS" ||
+          row.title == "Check HDD" || row.title == "Browser 2.0 / HOSDMenu") assert(!row.help.empty());
     assert(views[picker].page == Page::PathPicker && history.enter(views[picker]));
-    assert(views[picker + 1].page == Page::Paths && history.enter(views[picker + 1]));
-    assert(views[picker + 2].page == Page::LaunchKeys && history.enter(views[picker + 2]));
+    const auto &parent = views[picker + 1];
+    assert(parent.page == Page::LaunchKeys && history.enter(parent));
+    assert(parent.hints.start.empty());
+  }
+
+  // Cancel and reopen the second launch key. A cursor reset would open the
+  // existing first key's path list instead of the device picker.
+  for (App app : {App::FreeMC, App::FreeHD, App::MBR, App::PS2BBL, App::PSX}) {
+    const string data = app == App::MBR ? "boot_auto=first\nboot_start=\n" : "LK_TRIANGLE_E1=first\nLK_CIRCLE_E1=\n";
+    int before = writes;
+    auto saved = freeBoot(app) ? edit(app, data, {Up, Up, OK, Down, OK, Back, OK, Back, Back, Back})
+                               : edit(app, data, {Up, OK, Down, OK, Back, OK, Back, Back, Back});
+    assert(saved == data);
+    assert(writes == before);
+    assert(std::count_if(views.begin(), views.end(), [](const View &v) { return v.page == Page::PathPicker; }) == 2);
+    assert(std::none_of(views.begin(), views.end(), [](const View &v) { return v.page == Page::Paths; }));
+  }
+
+  for (App app : {App::FreeMC, App::FreeHD}) {
+    // A later fallback still counts, including a disabled one.
+    for (const string &prefix : Strings{"", "# "}) {
+      const string data = "LK_Triangle_E1=\n" + prefix + "LK_Triangle_E3=mc1:/BOOT.ELF\n";
+      assert(edit(app, data, {Up, Up, OK, OK, Back, Back, Back}) == data);
+      auto paths = std::find_if(views.begin(), views.end(), [](const View &v) { return v.page == Page::Paths; });
+      assert(paths != views.end() && paths->rows.at(1).title == "mc1:/BOOT.ELF");
+      assert(std::none_of(views.begin(), views.end(), [](const View &v) { return v.page == Page::PathPicker; }));
+    }
+    // Choosing the first path opens its editor and saves an active assignment.
+    for (const string &data : Strings{"# empty\n", "# LK_Triangle_E1=\n"}) {
+      auto saved = edit(app, data, {Up, Up, OK, OK, Up, OK, Start, Back});
+      assert(Config::parse(saved, app).get("LK_Triangle_E1") == "OSDMENU");
+      auto picker = std::find_if(views.begin(), views.end(), [](const View &v) { return v.page == Page::PathPicker; });
+      assert(picker != views.end() && picker[2].page == Page::Paths && !picker[2].rows.front().disabled);
+    }
   }
 
   for (App app : {App::OSD, App::HOSD, App::MBR, App::PS2BBL, App::PSX}) {
@@ -1165,17 +1700,127 @@ void navigation() {
       disk[file] = "name_OSDSYS_ITEM_1 = Example\npath1_OSDSYS_ITEM_1 = mc0:/BOOT.ELF\n";
       presses.insert(presses.end(), {Up, OK, OK, Up, OK});
     }
-    size_t args = presses.size();
-    presses.insert(presses.end(), {OK, Back, Back, Back, Back, Back});
-    leaveTarget(app);
+    size_t picker = presses.size();
+    presses.insert(presses.end(), {OK, Back}); // Cancel manual entry, then cancel the picker.
+    presses.insert(presses.end(), bbl(app) ? 5 : 4, Back);
+    exitFromMain();
     UI({"mc0:/", true, true}).run();
     assert(presses.empty());
     SceneHistory history;
-    assert(views[args].page == Page::Arguments);
-    history.enter(views[args]);
-    assert(views[args + 1].title == views[args].title);
-    assert(views[args + 1].page == Page::ArgumentPicker && history.enter(views[args + 1]));
-    assert(views[args + 2].page == Page::Arguments && history.enter(views[args + 2]));
+    const Page parent = bbl(app) ? Page::SlotOptions : app == App::MBR ? Page::Paths : Page::MenuEntry;
+    assert(views[picker - 1].page == parent);
+    history.enter(views[picker - 1]);
+    assert(views[picker].page == Page::ArgumentPicker && history.enter(views[picker]));
+    assert(views[picker].rows.front().title == "Custom argument");
+    assert(views[picker].rows.front().help == "Enter a custom argument with the keyboard.");
+    for (const auto &row : views[picker].rows) {
+      assert(!row.help.empty() && row.help != row.title && row.help.find("%s") == string::npos);
+      assert(!starts(row.help, "arg_presets.") && !starts(row.help, "cdrom_options."));
+    }
+    assert(views[picker + 1].scene == Scene::Keyboard && history.enter(views[picker + 1]));
+    assert(views[picker + 1].title == "Custom argument");
+    assert(views[picker + 2].page == Page::ArgumentPicker && history.enter(views[picker + 2]));
+    assert(views[picker + 3].page == parent && history.enter(views[picker + 3]));
+  }
+
+  // Removing the last argument returns to its parent. Reopening goes
+  // directly to the presets, and Back keeps the deletion pending.
+  for (App app : {App::MBR, App::PS2BBL, App::PSX}) {
+    auto saved = bbl(app)
+        ? edit(app, "LK_TRIANGLE_E1=game\nARG_TRIANGLE_E1=remove-me\n",
+               {Up, OK, OK, Down, OK, Down, OK, Square, Up, OK, OK, Back, Start, Back})
+        : edit(app, "boot_auto=game\nboot_auto_arg1=remove-me\n",
+               {Up, OK, OK, Down, OK, Square, Up, OK, OK, Back, Start, Back});
+    assert(saved.find("remove-me") == string::npos && saved.find("game") != string::npos);
+    const Page parent = bbl(app) ? Page::SlotOptions : Page::Paths;
+    auto picker = std::find_if(views.begin(), views.end(), [](const View &v) { return v.page == Page::ArgumentPicker; });
+    assert(picker != views.end() && picker[-1].page == parent && picker[1].page == parent);
+  }
+}
+
+void textTickers() {
+  for (auto timing : {TextTicker::title, TextTicker::value, TextTicker::help}) {
+    TextTicker ticker;
+    ticker.schedule(1, false, timing);
+    assert(!ticker.advance() && !ticker.remaining);
+    auto step = [&](size_t afterFirst, bool more, int frames, size_t expected) {
+      for (int i = 1; i <= frames; ++i) {
+        ticker.schedule(afterFirst, more, timing);
+        assert(ticker.advance() == (i == frames));
+      }
+      assert(ticker.first == expected);
+    };
+    step(2, true, timing.start + timing.step, 2);
+    step(5, true, timing.step, 5);
+    step(6, false, timing.end, 0);
+  }
+
+  for (App app : {App::OSD, App::HOSD, App::FreeMC, App::FreeHD}) {
+    const string file = "OSDSYS_menu_top_delimiter=" + string(64, '=') + "\n";
+    assert(edit(app, file, {Down, OK, Back, Down, OK, Back, Back}) == file);
+    const auto groups = schema(app);
+    size_t group = 1;
+    for (const auto &view : views) {
+      if (view.page != Page::Fields) continue;
+      const auto &fields = groups.at(group++);
+      for (size_t i = 0; i < fields.size(); ++i) {
+        bool scroll = fields[i].kind == Path || fields[i].kind == Text;
+        assert(view.rows.at(i).ticker == (scroll ? Ticker::Value : Ticker::None));
+      }
+    }
+    assert(group == 3);
+  }
+}
+
+void offValues() {
+  const string file = "OSDSYS_scroll_menu=0\n";
+  assert(edit(App::OSD, file, {Down, OK, Down, Down, OK, Back, Back, Triangle}) == file);
+  bool sawOff = false, sawOn = false;
+  for (const auto &view : views) {
+    if (view.page != Page::Fields) continue;
+    const auto &row = view.rows.at(2);
+    assert(row.title == "Infinite scrolling" && !row.disabled);
+    if (row.value == "Off") {
+      assert(row.dimValue);
+      sawOff = true;
+    } else {
+      assert(row.value == "On" && !row.dimValue);
+      sawOn = true;
+    }
+  }
+  assert(sawOff && sawOn);
+  for (App app : {App::PS2BBL, App::PSX}) {
+    const string logo = "LOGO_DISPLAY=0\n";
+    assert(edit(app, logo, {OK, Back, Back}) == logo);
+    auto fields = std::find_if(views.begin(), views.end(), [](const View &v) { return v.page == Page::Fields; });
+    assert(fields != views.end());
+    const auto &row = fields->rows.at(1);
+    assert(row.value == "Off" && row.dimValue && !row.disabled);
+  }
+}
+
+void colorPicker() {
+  ChannelHighlight highlight;
+  highlight.slide(392, 48);
+  assert(!highlight.moving && highlight.x == 392);
+  highlight.slide(442, 50);
+  assert(highlight.moving && highlight.x > 392 && highlight.x < 442);
+  for (int i = 0; i < 12; ++i) highlight.slide(442, 50);
+  assert(!highlight.moving && highlight.x == 442 && highlight.width == 50);
+
+  const string file = "OSDSYS_unselected_color=0x33,0x44,0x55,0x40\n";
+  for (App app : {App::OSD, App::HOSD, App::FreeMC, App::FreeHD}) {
+    assert(edit(app, file, {Down, OK, Up, OK, Left, Up, Back, Back, Back}) == file);
+    auto active = std::find_if(views.begin(), views.end(), [](const View &v) {
+      return v.page == Page::Fields && v.rows.back().digit >= 0;
+    });
+    assert(active != views.end() && views.end() - active > 3);
+    const auto &row = active->rows.back();
+    assert(row.value == "R051 G068 B085 A064" && row.swatch == 0x334455 && row.swatchAlpha == 64);
+    assert(active[1].rows.back().digit == 18 && active[2].rows.back().swatchAlpha == 65);
+    assert(active[3].rows.back().digit == -1 && active[3].rows.back().swatchAlpha == 64);
+    auto saved = edit(app, file, {Down, OK, Up, OK, Up, Left, Up, OK, Start, Back});
+    assert(Config::parse(saved).get("OSDSYS_unselected_color") == "0x97,0x44,0x55,0x41");
   }
 }
 
@@ -1197,7 +1842,7 @@ void resetPopups() {
       if (i + 1 < count) presses.push_back(Back);
     }
     presses.insert(presses.end(), {Down, OK, Start, Back});
-    leaveTarget(app);
+    exitFromMain();
     UI({"mc0:/", true, true}).run();
     assert(presses.empty());
     int popups = 0;
@@ -1270,7 +1915,7 @@ void overlays() {
     presses.insert(presses.end(), {OK, Select});
     size_t glyph = presses.size();
     presses.insert(presses.end(), {Down, OK, Square, OK, Square, OK, Back, Start, Start, Back});
-    leaveTarget(app);
+    exitFromMain();
     UI({"mc0:/", true, true}).run();
     assert(presses.empty());
     assert(views[reset].scene == Scene::Editor && views[reset].popup.anchor == Triangle);
@@ -1317,9 +1962,9 @@ void discLaunchers() {
       presses.insert(presses.end(), {Down, OK, Down, OK, Back});
     }
     // Use the last two rows to select a wildcard DVD Player path and a fixed ESR path.
-    presses.insert(presses.end(), {Down, OK, Up, OK, OK, OK, OK, Back, Up, OK, OK, OK, OK, OK,
+    presses.insert(presses.end(), {Down, OK, Up, OK, Down, OK, OK, Back, Up, OK, Down, OK, OK, OK,
                                    Start, Back});
-    leaveTarget(app);
+    exitFromMain();
     UI({"mc0:/", true, true}).run();
     auto saved = Config::parse(disk[file]);
     assert(presses.empty() && starts(disk[file], "# existing config\n"));
@@ -1331,7 +1976,7 @@ void discLaunchers() {
     presses.push_back(Down);
     if (!mbr) presses.push_back(Down);
     presses.insert(presses.end(), {OK, Up, Triangle, Up, Triangle, Start, Back});
-    leaveTarget(app);
+    exitFromMain();
     UI({"mc0:/", true, true}).run();
     saved = Config::parse(disk[file]);
     assert(presses.empty() && saved.get(player, "unset") == "unset" && saved.get(esr, "unset") == "unset");
@@ -1352,29 +1997,30 @@ void dvdPaths() {
     // Pick dvd for the first menu entry or the MBR START key.
     openTarget(app);
     presses.insert(presses.end(), {Up, OK});
-    if (mbr) presses.insert(presses.end(), {Down, OK, OK});
-    else presses.insert(presses.end(), {OK, Down, OK, OK});
+    if (mbr) presses.insert(presses.end(), {Down, OK});
+    else presses.insert(presses.end(), {OK, Down, OK});
     size_t picker = presses.size();
-    presses.insert(presses.end(), mbr ? 3 : 5, Down);
+    const size_t toDvd = mbr ? 7 : app == App::HOSD ? 4 : 3;
+    presses.insert(presses.end(), toDvd, Up);
     presses.insert(presses.end(), {OK, Start, Back});
-    leaveTarget(app);
+    exitFromMain();
     UI({"mc0:/", true, true}).run();
     assert(presses.empty());
-    assert(views[picker - 1].rows.empty() && views[picker - 1].hints.cross == "Insert");
-    if (!mbr) assert(views[picker - 2].rows[1].title == "Paths");
+    assert(views[picker - 1].page == (mbr ? Page::LaunchKeys : Page::MenuEntry));
+    if (!mbr) assert(views[picker - 1].rows[1].title == "Paths");
     const auto &rows = views[picker].rows;
+    const size_t dvdIndex = rows.size() - toDvd;
     if (mbr) {
-      assert(rows.at(4).title == "Browser 2.0 / HOSDMenu");
-      assert(rows.at(5).title == "PlayStation Broadband Navigator");
-      assert(rows.at(6).title == "XOSD (PSX ONLY!)");
-      assert(rows.at(7).title == "OSDMenu (PSX ONLY!)");
-    } else assert(rows.at(3).title == "Poweroff");
-    size_t dvdIndex = mbr ? 3 : 5;
+      assert(rows.at(dvdIndex + 1).title == "Browser 2.0 / HOSDMenu");
+      assert(rows.at(dvdIndex + 2).title == "PlayStation Broadband Navigator");
+      assert(rows.at(dvdIndex + 3).title == "XOSD (PSX ONLY!)");
+      assert(rows.at(dvdIndex + 4).title == "OSDMenu (PSX ONLY!)");
+    } else assert(rows.at(dvdIndex - 2).title == "Poweroff");
     assert(rows.at(dvdIndex - 1).title == "Launch disc with overrides");
     const auto &dvd = rows.at(dvdIndex);
     assert(dvd.title == "DVD Player / ESR" && dvd.value.empty());
     assert(dvd.help == " Starts the DVD Player or an ESR launcher.");
-    auto &paths = views[picker + dvdIndex + 1];
+    auto &paths = views[picker + toDvd + 1];
     assert(paths.rows.size() == 1 && paths.rows.front().title == "DVD Player / ESR");
 
     auto config = Config::parse(disk[file]);
@@ -1386,16 +2032,196 @@ void dvdPaths() {
   }
 }
 
+void browserPreset() {
+  const string elf = "hdd0:__system:pfs:/p2lboot/osdboot.elf";
+  const string label = "Browser 2.0 / HOSDMenu";
+  const Values expected = {{"-dev9=NICHDD"}, {"-titleid=SCPN_601.60"}};
+  auto checkRow = [&](Page page) {
+    auto view = std::find_if(views.begin(), views.end(), [=](const View &v) { return v.page == page; });
+    assert(view != views.end());
+    auto match = [&](const Row &r) { return r.title == label; };
+    assert(std::count_if(view->rows.begin(), view->rows.end(), match) == 1);
+    auto row = std::find_if(view->rows.begin(), view->rows.end(), match);
+    assert(row->help.find("SCPN_601.60") != string::npos);
+  };
+  for (App app : {App::HOSD, App::PS2BBL, App::PSX}) {
+    const bool loader = bbl(app);
+    auto saved = loader ? edit(app, "# empty\n", {Up, OK, OK, Up, Up, Up, OK, Start, Back})
+                        : edit(app, "name_OSDSYS_ITEM_1=BBN\n",
+                               {Up, OK, OK, Down, OK, Up, Up, Up, OK, Start, Back});
+    checkRow(Page::PathPicker);
+    checkRow(Page::Paths);
+    const string path = loader ? "LK_TRIANGLE_E1" : "path1_OSDSYS_ITEM_1";
+    const string arg = loader ? "ARG_TRIANGLE_E1" : "arg_OSDSYS_ITEM_1";
+    assert(saved.find(path + " = " + elf + "\n" + arg + " = -dev9=NICHDD\n" +
+                      arg + " = -titleid=SCPN_601.60") != string::npos);
+    const auto cfg = Config::parse(saved, app);
+    auto entry = cfg.entries(app, loader ? Section{Group::Launch, "TRIANGLE"} : Section{Group::Menu}).front();
+    assert(entry.slots.size() == 1 && entry.slots[0].path.text == elf);
+    assert((loader ? entry.slots[0].args : entry.args) == expected);
+    if (loader) assert(edit(app, saved, {Up, OK, OK, Back, Back, Back}) == saved);
+    else assert(edit(app, saved, {Up, OK, OK, Down, OK, Back, Back, Back, Back}) == saved);
+    checkRow(Page::Paths);
+    if (!loader) continue;
+
+    const string autoBoot = "LK_AUTO_E1=first\nARG_AUTO_E1=keep\nLK_AUTO_E2=" + elf +
+        "\nARG_AUTO_E2=--kernel\nARG_AUTO_E2=pfs0:/p2lboot/ps2-linux-vga\nLK_AUTO_E3=" + elf +
+        "\nLK_AUTO_E4=" + elf + "\nARG_AUTO_E4=--kernel\nARG_AUTO_E4=pfs0:/p2lboot/ps2-linux-ntsc\n";
+    saved = edit(app, autoBoot, {Down, OK, Down, Down, Down, OK, OK, Up, Up, Up, OK, Start, Back});
+    auto fields = std::find_if(views.begin(), views.end(), [](const View &v) { return v.page == Page::Fields; });
+    assert(fields != views.end() && fields->rows[3].title == "PS2 Linux VGA");
+    assert(fields->rows[4].title == elf && fields->rows[5].title == "PS2 Linux NTSC");
+    auto slots = Config::parse(saved, app).entries(app, {Group::Launch, "AUTO"}).front().slots;
+    assert(slots[0].args.at(0).text == "keep" && slots[1].args == expected && slots[2].args.empty());
+  }
+}
+
+void argumentExamples() {
+  auto row = [](Page page, const string &title) -> const Row & {
+    for (const auto &view : views)
+      if (view.page == page)
+        for (const auto &r : view.rows) if (r.title == title) return r;
+    std::fprintf(stderr, "Missing row %s\n", title.c_str());
+    std::abort();
+  };
+  const string item = "name_OSDSYS_ITEM_1=Test\npath1_OSDSYS_ITEM_1=mc0:/BOOT.ELF\n";
+  auto saved = edit(App::OSD, item, {Up, OK, OK, Up, OK, Down, Down, Down, OK,
+                                   Down, Down, OK, Down, OK, Start, Back});
+  assert(Config::parse(saved).get("arg_OSDSYS_ITEM_1") == "-gsm=fp2:1");
+  assert(row(Page::ArgumentPicker, "-gsm=v:c").help == row(Page::Arguments, "-gsm=fp2:1").help);
+  assert(row(Page::ArgumentPicker, "-titleid=XXXX_XXX.XX").help.find("11") != string::npos);
+  assert(row(Page::ArgumentPicker, "-dev9=NIC").help != row(Page::ArgumentPicker, "-dev9=NICHDD").help);
+  for (const auto &view : views)
+    if (view.page == Page::ArgumentPicker)
+      for (const auto &r : view.rows)
+        assert(!starts(r.title, "-mode=") && !starts(r.title, "-video=") && r.title != "-patinfo" && r.title != "-cdboot");
+
+  // Type 1.1.1.1 into the empty keyboard. The example must never become input.
+  saved = edit(App::HOSD, item + "path2_OSDSYS_ITEM_1=mass:/NHDDL.ELF\n",
+                               {Up, OK, OK, Up, OK, Up, Up, Up, Up, Up, Up, OK, OK,
+                                Up, Up, Right, Right, Right, Right, OK, Down, Down, OK,
+                                Up, Up, OK, Down, Down, OK, Up, Up, OK, Down, Down, OK, Start, Start, Back});
+  assert(Config::parse(saved).get("arg_OSDSYS_ITEM_1") == "-udpfs_ip=1.1.1.1");
+  assert(saved.find("-mode=udpfs") < saved.find("-udpfs_ip="));
+  assert(row(Page::ArgumentPicker, "-mode=usb").help.find("USB") != string::npos);
+  assert(row(Page::ArgumentPicker, "-udpfs_ip=XXX.XXX.XXX.XXX").help == row(Page::Arguments, "-udpfs_ip=1.1.1.1").help);
+  assert(row(Page::ArgumentPicker, "-udpbd_ip=XXX.XXX.XXX.XXX").help.find("-mode=udpbd") != string::npos);
+  const auto withoutPair = edit(App::HOSD, saved, {Up, OK, OK, Up, OK, Down, Square, Up, OK, Start, Back});
+  assert(withoutPair.find("udpfs") == string::npos);
+
+  saved = edit(App::MBR, "boot_auto=cdrom\n", {Up, OK, OK, Down, OK, Down, Down, Down, Down, OK,
+                                              Down, OK, OK, Back, Start, Back});
+  assert(Config::parse(saved).get("boot_auto_arg1") == "-dkwdrv=mc0:/BOOT.ELF");
+  assert(row(Page::ArgumentPicker, "-dkwdrv=<path>").help != row(Page::ArgumentPicker, "-dkwdrv").help);
+  assert(row(Page::ArgumentPicker, "-noflags").help == "Skip all disc and application launch modifiers.");
+}
+
+void launchRules() {
+  assert(ArgumentProfile({"hdd0:__sysconf:pfs:/a", "pfs0:/b"}).patinfo);
+  assert(ArgumentProfile({"hdd1:game:PATINFO"}).patinfo);
+  assert(!ArgumentProfile({"hdd0:game:pfs:/a", "mass:/b"}).patinfo);
+  assert(!ArgumentProfile({"mass:/nhddl/boot.elf"}).nhddl);
+  assert(!ArgumentProfile({"mass:/nhddl.elf", "mc0:/dkwdrv.elf"}).nhddl);
+  auto picker = []() -> const View & {
+    auto v = std::find_if(views.begin(), views.end(), [](const View &v) { return v.page == Page::ArgumentPicker; });
+    assert(v != views.end());
+    return *v;
+  };
+  const string item = "name_OSDSYS_ITEM_1=App\npath1_OSDSYS_ITEM_1=mass:/NHDDL.ELF\n";
+  auto saved = edit(App::OSD, item + "arg_OSDSYS_ITEM_1=-video=pal\n# arg_OSDSYS_ITEM_1=-dev9=NIC\n",
+                    {Up, OK, OK, Up, OK, Select, Down, OK, Start, Back});
+  assert(Config::parse(saved).get("arg_OSDSYS_ITEM_1") == "-mode=usb");
+  int blocked = 0;
+  for (const auto &r : picker().rows) if (r.disabled) {
+    assert(r.title.find("(in use)") != string::npos);
+    ++blocked;
+  }
+  assert(blocked == 5);
+  saved = edit(App::PS2BBL, "LK_TRIANGLE_E1=mass:/NHDDL.ELF\nARG_TRIANGLE_E1=-udpbd_ip=10.0.0.1\n",
+               {Up, OK, OK, Down, OK, Down, OK, Select, Down, Down, Down, Down, Down,
+                Down, Down, Down, Down, Down, OK, Start, Back});
+  auto paired = Config::parse(saved, App::PS2BBL).entries(App::PS2BBL, {Group::Launch, "TRIANGLE"}).front().slots[0].args;
+  assert(paired.size() == 2 && paired[0].text == "-udpbd_ip=10.0.0.1" && paired[1].text == "-mode=udpbd");
+  edit(App::PSX, "LK_TRIANGLE_E1=mc0:/DKWDRV.ELF\n",
+       {Up, OK, OK, Down, OK, Down, OK, Back, Back, Back, Back, Back});
+  assert(picker().rows.size() == 2 && picker().rows.back().title == "-cdboot");
+
+  for (App app : {App::OSD, App::HOSD}) {
+    saved = edit(app, item, {Up, OK, Square, Down, OK, Start, Start, Back});
+    auto panel = std::find_if(views.begin(), views.end(), [](const View &v) { return v.hasPopup(); });
+    assert(panel != views.end() && panel->popup.rows.at(0).title == "Insert entry");
+    assert(panel->popup.rows.at(1).title == "Insert separator" && panel[2].scene == Scene::Keyboard);
+    assert(Config::parse(saved).get("name_OSDSYS_ITEM_2") == "$!");
+    assert(saved.find("path1_OSDSYS_ITEM_2") == string::npos);
+    saved = edit(app, item, {Up, OK, Square, OK, OK, OK, Start, Start, Back});
+    assert(saved.find("# name_OSDSYS_ITEM_2 = 1") != string::npos);
+    assert(views.end() != std::find_if(views.begin(), views.end(), [](const View &v) {
+      return v.scene == Scene::Keyboard && v.subtitle == "1";
+    }));
+  }
+
+  vector<Slot> slots = {{1, {"mc0:/BOOT.ELF"}}};
+  PathTarget extra{&slots, 0};
+  assert(extra.conflicts("dvd") && extra.conflicts("cdrom") && extra.conflicts("$CREDITS"));
+  assert(!extra.conflicts("$OSDSYS") && !extra.conflicts("usb0:/APP.ELF"));
+  PathTarget automatic{&slots, 2, true};
+  assert(!automatic.conflicts("OSDSYS") && !automatic.conflicts("FASTBOOT") && automatic.conflicts("POWEROFF"));
+  slots[0].path.text = "OSDSYS";
+  assert(automatic.conflicts("OSDMENU") && !automatic.conflicts("FASTBOOT"));
+  slots.clear();
+  assert(automatic.conflicts("POWEROFF"));
+
+  // With a fallback path, the exclusive commands are dimmed and skipped.
+  saved = edit(App::OSD, item + "path2_OSDSYS_ITEM_1=second\n",
+               {Up, OK, OK, Down, OK, OK, Up, Back, Back, Back, Back, Back});
+  auto view = std::find_if(views.begin(), views.end(), [](const View &v) { return v.page == Page::PathPicker; });
+  assert(view != views.end() && view->rows.back().title == "DVD Player / ESR" && view->rows.back().disabled);
+  assert(view->rows[view->rows.size() - 2].disabled);
+  assert(Config::parse(saved).get("path2_OSDSYS_ITEM_1") == "second");
+}
+
+void pathPicker() {
+  // Editing starts on manual entry. Back from the keyboard or a device
+  // returns to the same picker and retains the selected row.
+  const string item = "name_OSDSYS_ITEM_1=Movies\npath1_OSDSYS_ITEM_1=mc0:/OLD.ELF\n";
+  listed.clear();
+  auto saved = edit(App::OSD, item, {Up, OK, OK, Down, OK, OK, OK, Back, Down, OK, Back, OK,
+                                    OK, Back, Start, Back});
+  auto picker = std::find_if(views.begin(), views.end(), [](const View &v) { return v.page == Page::PathPicker; });
+  assert(picker != views.end() && picker->title == "Choose device" && picker->subtitle == "mc0:/OLD.ELF");
+  Strings titles;
+  for (const auto &row : picker->rows) titles.push_back(row.title);
+  assert(titles == Strings({"Enter path manually", "Memory Card 1", "Memory Card 2", "MMCE in slot 1",
+      "MMCE in slot 2", "USB Mass Storage 1", "USB Mass Storage 2", "MX4SIO", "APA-formatted HDD",
+      "APA-formatted HDD 2", "exFAT-formatted HDD 1", "exFAT-formatted HDD 2", "XFROM (PSX ONLY!)",
+      "OSDSYS", "Poweroff", "Launch disc with overrides", "DVD Player / ESR", "PS2 Linux NTSC", "PS2 Linux VGA"}));
+  assert(picker[1].scene == Scene::Keyboard && picker[1].subtitle == "mc0:/OLD.ELF");
+  assert(picker[2].page == Page::PathPicker && picker[4].page == Page::Browser);
+  assert(picker[5].page == Page::PathPicker && picker[6].page == Page::Browser);
+  assert(listed == Strings({"mc0:/", "mc0:/"}));
+  assert(Config::parse(saved).get("path1_OSDSYS_ITEM_1") == "mc0:/BOOT.ELF");
+
+  // IRX browsing excludes special commands and both rows for a missing card.
+  cards[1] = false;
+  edit(App::PS2BBL, "LOAD_IRX_E1=mc0:/mod.irx\n", {OK, Up, OK, OK, Back, Back, Back, Back});
+  cards[1] = true;
+  picker = std::find_if(views.begin(), views.end(), [](const View &v) { return v.page == Page::PathPicker; });
+  assert(picker != views.end() && picker->title == "Choose device");
+  assert(picker->rows.at(0).title == "Enter path manually" && picker->rows.at(1).title == "Memory Card 1");
+  assert(picker->rows.at(2).title == "MMCE in slot 1" && picker->rows.at(3).title == "USB Mass Storage 1");
+  assert(picker->rows.back().title == "exFAT-formatted HDD 2");
+}
+
 void entryActions() {
   disk.clear();
   views.clear();
   string file = "mc0:/SYS-CONF/OSDMENU.CNF";
   disk[file] = "name_OSDSYS_ITEM_1 = Movies\npath1_OSDSYS_ITEM_1 = mass:/Movies.elf\n";
   openTarget(App::OSD);
-  presses.insert(presses.end(), {Up, OK, OK, Down, OK, Square, OK, OK, Down, OK});
+  presses.insert(presses.end(), {Up, OK, OK, Down, OK, Square, OK, Down, Down, OK});
   size_t folder = presses.size();
   presses.insert(presses.end(), {Down, OK, OK, Back, Start, Back});
-  leaveTarget(App::OSD);
+  exitFromMain();
   UI({"mc0:/", true, true}).run();
   assert(presses.empty() && views[10].rows.size() == 1 && views[10].hints.square == "Actions");
   assert(views[11].popup.rows.front().title == "Insert");
@@ -1410,11 +2236,11 @@ void entryActions() {
   views.clear();
   disk[file] = "name_OSDSYS_ITEM_1 = Exit\n";
   openTarget(App::OSD);
-  presses.insert(presses.end(), {Up, OK, OK, Down, OK, OK, Down, Down, Down, OK,
+  presses.insert(presses.end(), {Up, OK, OK, Down, OK, Up, Up, Up, Up, Up, OK,
              Start, Back});
-  leaveTarget(App::OSD);
+  exitFromMain();
   UI({"mc0:/", true, true}).run();
-  assert(presses.empty() && views[15].rows.front().title == "Poweroff");
+  assert(presses.empty() && views[16].rows.front().title == "Poweroff");
   assert(Config::parse(disk[file]).get("path1_OSDSYS_ITEM_1") == "POWEROFF");
 
   disk.clear();
@@ -1423,13 +2249,13 @@ void entryActions() {
   disk[ini] = "LK_AUTO_E1 = $CREDITS\n";
   openTarget(App::PS2BBL);
   presses.insert(presses.end(), {Down, OK, Down, Down, OK, OK,
-             Down, Down, Down, Down, Down, OK, Start, Back});
-  leaveTarget(App::PS2BBL);
+             Up, Up, Up, Up, OK, Start, Back});
+  exitFromMain();
   UI({"mc0:/", true, true}).run();
   assert(presses.empty() && views[12].rows.at(2).title == "Credits");
-  assert(views[13].title == "Credits" && views[14].subtitle == "Credits");
-  assert(views[14].rows.at(5).title == "Check HDD");
-  assert(views[20].rows.at(2).title == "Check HDD");
+  assert(views[13].rows.at(0).title == "Path: Credits" && views[14].subtitle == "Credits");
+  assert(views[14].rows.at(views[14].rows.size() - 4).title == "Check HDD");
+  assert(views[19].page == Page::SlotOptions && views[19].rows.at(0).title == "Path: Check HDD");
   assert(Config::parse(disk[ini]).get("LK_AUTO_E1") == "$HDDCHECKER");
 }
 
@@ -1443,7 +2269,7 @@ void saveTransitions() {
   presses.insert(presses.end(), {OK, Right, Start});
   size_t failed = presses.size();
   presses.insert(presses.end(), {OK, Back, Back, Back, OK});
-  leaveTarget(App::OSD);
+  exitFromMain();
   UI({"mc0:/", true, true}).run();
   assert(presses.empty() && failWrite.empty());
   assert(views[failed - 1].page == Page::Fields && views[failed].title == "Save failed");
@@ -1451,11 +2277,22 @@ void saveTransitions() {
   assert(views[failed + 2].title == "Save changes before leaving?");
   assert(views[failed + 3].page == Page::Categories);
   assert(views[failed + 4].page == Page::SaveDialog && views[failed + 5].title == "Saved");
-  assert(views[failed + 6].page == Page::ConfigFile);
+  assert(views[failed + 6].scene == Scene::Main && views[failed + 6].background == int(App::OSD));
   SceneHistory history;
   history.enter(views[failed - 1]);
   for (size_t i = failed; i <= failed + 6; ++i) assert(!history.enter(views[i]));
-  assert(views[failed + 7].page == Page::ConfigDevice && history.enter(views[failed + 7]));
+  assert(views[failed + 7].scene == Scene::Exit && !history.enter(views[failed + 7]));
+
+  // A failed Save on the way out must leave the edits available until
+  // the user retries or explicitly discards them.
+  const string original = "OSDSYS_video_mode=AUTO\n";
+  failWrite = locations(App::OSD, "mc0:/", true, true).front();
+  assert(edit(App::OSD, original, {OK, Right, Back, Back, OK, OK, Back, Triangle}) == original);
+  auto failure = std::find_if(views.begin(), views.end(), [](const View &v) { return v.title == "Save failed"; });
+  assert(failure != views.end() && views.end() - failure >= 4);
+  assert(failure[1].page == Page::Categories && failure[1].hints.start == "Save");
+  assert(failure[2].page == Page::SaveDialog && failure[3].scene == Scene::Main);
+  assert(failure[3].background == int(App::OSD));
 }
 
 void controller() {
@@ -1465,19 +2302,19 @@ void controller() {
   disk[file] = "OSDSYS_video_mode=AUTO\n# untouched\n";
   openTarget(App::OSD);
   presses.insert(presses.end(), {OK, Right, Start, Back});
-  leaveTarget(App::OSD);
+  exitFromMain();
   UI({"mc0:/", true, true}).run();
   assert(presses.empty() && disk[file] == "# [Global]\nOSDSYS_video_mode=PAL\n# untouched\n");
   int count = writes;
   openTarget(App::OSD);
   presses.insert(presses.end(), {OK, Right, Back, Back, Triangle});
-  leaveTarget(App::OSD);
+  exitFromMain();
   UI({"mc0:/", true, true}).run();
   assert(presses.empty() && writes == count);
   // Create a FreeMCBoot AUTO launch key through the browser and choose mc?:.
   openTarget(App::FreeMC);
-  presses.insert(presses.end(), {Down, Down, Down, OK, Down, OK, OK, OK, OK, OK, Start, Back});
-  leaveTarget(App::FreeMC);
+  presses.insert(presses.end(), {Down, Down, Down, OK, Down, OK, Down, OK, OK, OK, Start, Back});
+  exitFromMain();
   UI({"mc0:/", true, true}).run();
   assert(presses.empty());
   assert(Config::parse(disk["mc0:/SYS-CONF/FREEMCB.CNF"]).get("LK_Auto_E1") == "mc?:/BOOT.ELF");
@@ -1494,13 +2331,16 @@ void controller() {
     presses.push_back(Start);
     size_t saved = presses.size();
     presses.push_back(Back);
-    leaveTarget(target);
+    exitFromMain();
     UI({"mc0:/", true, true}).run();
     assert(presses.empty() && disk.size() == 1);
     assert(disk.count(locations(target, "mc0:/", true, true).front()));
     assert(views[saved - 1].scene == Scene::Editor);
     assert(views[saved].page == Page::Notice && screens[saved] == "Saved");
     assert(views[saved].subtitle == locations(target, "mc0:/", true, true).front());
+    assert(views[saved + 1].scene == Scene::Editor && views[saved + 2].scene == Scene::Main);
+    const App selected = target == App::GSM ? App::OSD : target == App::Settings ? App::FreeMC : target;
+    assert(views[saved + 2].background == int(selected));
     SceneHistory history;
     history.enter(views[saved - 1]);
     assert(!history.enter(views[saved]));
@@ -1514,7 +2354,7 @@ void controller() {
   count = writes;
   openTarget(App::OSD);
   presses.insert(presses.end(), {Up, OK, OK, Back, Back, Back});
-  leaveTarget(App::OSD);
+  exitFromMain();
   UI({"mc0:/", true, true}).run();
   assert(presses.empty() && writes == count);
 
@@ -1522,7 +2362,7 @@ void controller() {
   disk["mc0:/SYS-CONF/PS2BBL.INI"] = "LK_AUTO_E1 = mc0:/BOOT.ELF\nARG_AUTO_E1 = -appid\n";
   openTarget(App::PS2BBL);
   presses.insert(presses.end(), {Down, OK, Down, Down, OK, Down, OK, Triangle, Start, Back});
-  leaveTarget(App::PS2BBL);
+  exitFromMain();
   UI({"mc0:/", true, true}).run();
   assert(presses.empty() && disk["mc0:/SYS-CONF/PS2BBL.INI"].find("# ARG_AUTO_E1 = -appid") != string::npos);
 }
@@ -1532,6 +2372,7 @@ int main() {
   r3::controls();
   r3::buttonEdges();
   r3::logoTiming();
+  r3::menuLayout();
   r3::transitionGeometry();
   r3::stickDeadZones();
   r3::formats();
@@ -1549,14 +2390,25 @@ int main() {
   r3::deviceErrors();
   r3::deviceChoices();
   r3::launchLists();
+  r3::removeLaunchAssignments();
+  r3::launchPreviews();
+  r3::pathLists();
   r3::navigation();
+  r3::textTickers();
+  r3::offValues();
+  r3::colorPicker();
   r3::resetPopups();
   r3::exitControls();
   r3::mainLanguage();
   r3::overlays();
   r3::discLaunchers();
   r3::dvdPaths();
+  r3::browserPreset();
+  r3::argumentExamples();
+  r3::launchRules();
+  r3::pathPicker();
   r3::entryActions();
+  r3::moveActions();
   r3::saveTransitions();
   r3::controller();
   std::puts("Native configuration, storage and controller tests passed.");

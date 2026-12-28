@@ -7,6 +7,19 @@ namespace r3 {
 enum class InputMode { Normal, Glyphs, Title, Path };
 using Input = std::optional<string>;
 
+struct ArgumentProfile {
+  bool nhddl = false, dkwdrv = false, disc = false, patinfo = false;
+  explicit ArgumentProfile(const Strings &paths);
+  int pairedIndex(const Values &args, int selected) const;
+};
+
+struct PathTarget {
+  const vector<Slot> *slots = nullptr;
+  int replacing = 0; // Zero inserts a new path.
+  bool freeAuto = false;
+  bool conflicts(const string &value) const;
+};
+
 class UI {
 public:
   explicit UI(Platform platform) : platform(std::move(platform)) {}
@@ -28,7 +41,7 @@ private:
   void translate(string code);
   void apply(const Config &config);
 
-  Key menu(Page page, View &view, int &selected, bool insertWhenEmpty = false);
+  Key menu(Page page, View &view, int &selected);
   int pick(Page page, const string &title, Rows rows, const string &subtitle = {}, int selected = 0);
   int popup(View &view, int selection, Key anchor, Rows choices);
   Key dialog(const string &title, const string &message, Hints hints, Page page = Page::Default);
@@ -52,24 +65,42 @@ private:
   void titles();
   void fields(const Fields &options, const string &title);
   void categories();
-  void edit(const string &file);
+  // Only a completed editing session should bypass the file and device pickers.
+  bool edit(const string &file);
 
-  Key entryMenu(Page page, View view, int &selected, int first, int size, bool canAdd, bool modified);
+  Key actionPopup(View &view, int selected, bool canMove, bool canAdd, bool canRemove, bool moving);
+  template<class Swap>
+  Key rowActions(View &view, int &selected, int first, int size, bool canAdd, bool canRemove, Swap swapRows);
+  template<class T>
+  Key entryMenu(Page page, View view, int &selected, int first, vector<T> &items, bool canAdd, bool modified,
+                bool irx = false);
   void launches();
+  Section autoSection() const { return {Group::Launch, bbl(app) ? "AUTO" : "Auto"}; }
+  Preview launchPreview(const Entry &entry, string *summary = nullptr, bool showMultiple = true) const;
   void appendAutoRows(Rows &rows) const;
   void editAuto(View &view, int &sel, Key key);
+  void moveEsr(View &view, int &sel, const Fields &options, int first);
   void menus();
   void menuEntry(Entry &entry, bool modified);
-  void paths(Entry &entry, Group group, bool modified = false);
-  void arguments(Values &args, const string &path, bool modified);
+  void paths(Entry &entry, const Section &section, bool modified = false);
+  bool editPath(Entry &entry, Group group, int index, bool insert);
+  string slotLabel(const Slot &slot, const Values &args) const;
+  Preview argsPreview(const Values &args) const;
+  string argCountLabel(size_t count) const;
+  void showSlotArgs(Row &row, const Slot *slot) const;
+  void editSlot(Entry &entry, int index, const string &button, const Entry &original);
+  void arguments(Values &args, const Strings &paths, bool modified);
 
   string deviceLabel(const string &path) const;
+  string bblDeviceHint() const;
   bool prepareDevice(const string &path, bool browsing);
   void loadFailed(Read result, const string &path);
   string pathLabel(const string &path, const Values &args = {}) const;
-  string pathHelp(const string &path) const;
-  Input browse(const string &extension, const string &root = {});
-  Input path(const string &current, Group group, Values &args, bool special = true);
-  Input argument(const string &path);
+  string pathHelp(const string &path, const Values &args = {}) const;
+  string argumentHelp(const string &value) const;
+  Strings pathDevices() const;
+  Input browse(const string &extension, const string &root);
+  Input path(const string &current, Group group, Values &args, PathTarget target = {});
+  Values argument(const string &launchPath, const ArgumentProfile &profile, const Values &args);
 };
 } // namespace r3

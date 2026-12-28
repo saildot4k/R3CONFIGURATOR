@@ -83,6 +83,7 @@ struct Entry {
   Values args;         // Shared arguments for OSDMenu and MBR
   Source nameSource = {};
   bool nameOff = false;
+  bool hasAssignments() const { return nameSource.line != string::npos || !slots.empty() || !args.empty(); }
   bool missingPath(App app) const;
   bool disabled(App app) const { return off || missingPath(app); }
   void enableOnly(int slot);

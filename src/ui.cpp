@@ -49,7 +49,7 @@ void UI::apply(const Config &config) {
   if (code != language) translate(code);
 }
 
-Key UI::menu(Page page, View &view, int &selected, bool insertWhenEmpty) {
+Key UI::menu(Page page, View &view, int &selected) {
   if (saving) return Back;
   view.page = page;
   if (view.scene != Scene::Main) view.background = background(app);
@@ -64,20 +64,25 @@ Key UI::menu(Page page, View &view, int &selected, bool insertWhenEmpty) {
       if (view.scene == Scene::Main) view.background = row.logo;
       if (!row.triangle.empty()) view.hints.triangle = row.triangle;
       if (row.actionable) view.hints.square = label("actions");
+      if (row.removable) view.hints.square = label("remove");
       if (row.testTransition) view.hints.square = t("editor.test_label");
       if (row.insert) view.hints.cross = label("insert");
+      if (page == Page::SlotOptions) {
+        if (selected == 0) view.hints.square = label("remove");
+        else view.hints.cross = label("enter");
+      }
     }
     auto key = waitKey(view, selected);
     if (key == Up || key == Down) {
       if (count) {
         do { selected = wrap(selected + (key == Down ? 1 : -1), count); }
-        while (view.rows[selected].testTransition && view.rows[selected].disabled);
+        while (view.rows[selected].disabled &&
+               (view.rows[selected].testTransition || page == Page::ArgumentPicker || page == Page::PathPicker));
       }
     } else if (key == Start && !view.hints.start.empty() && !doc.path.empty()) {
       saving = true;
       return Back;
-    } else if (insertWhenEmpty && !count && key == OK) return Select;
-    else if (count || key == Back || key == Select || key == Square || key == Triangle) return key;
+    } else if (count || key == Back || key == Select || key == Square || key == Triangle) return key;
   }
 }
 
@@ -141,6 +146,14 @@ void UI::notice(const string &title, const string &message) {
   showNotice(view, 2000);
 }
 
+string UI::bblDeviceHint() const {
+  if (!bbl(app)) return {};
+  string help = t("path_picker.bbl_build_device_hint");
+  auto marker = help.find("PS?BBL");
+  if (marker != string::npos) help.replace(marker, 6, app == App::PSX ? "PSXBBL" : "PS2BBL");
+  return help;
+}
+
 void UI::selectConfig() {
   const App target = app;
   int source = 0;
@@ -160,35 +173,30 @@ void UI::selectConfig() {
     bool single = files.size() == 1;
     if (single) source = 0;
     else {
-      string help;
-      if (bbl(target)) {
-        help = t("path_picker.bbl_build_device_hint");
-        auto marker = help.find("PS?BBL");
-        if (marker != string::npos) help.replace(marker, 6, target == App::PSX ? "PSXBBL" : "PS2BBL");
-      }
-      source = pick(Page::ConfigDevice, t("main.which_device"), std::move(devices), help, source);
+      source = pick(Page::ConfigDevice, t("main.which_device"), std::move(devices), bblDeviceHint(), source);
       if (source < 0) return;
     }
     const string &file = files[source];
     if (freeBoot(target)) {
-      edit(file);
+      if (edit(file)) return;
     } else if (bbl(target)) {
       // Lua offers exactly the selected device's default and its locked INI browser.
       View choices{t("main.which_file"), "", {file, t("main.select_config_browse_ini")},
                    {t("hint.load"), {}, {}, {}, label("back")}};
+      choices.rows.front().ticker = Ticker::Title;
       int sel = 0;
       while (true) {
         Key key = menu(Page::ConfigFile, choices, sel);
         if (key == Back) break;
         if (key != OK) continue;
-        if (!sel) edit(file);
-        else {
+        Input chosen;
+        if (sel) {
           string root = file.substr(0, file.find(':') + 1);
           if (!starts(root, "hdd")) root += "/";
-          auto chosen = browse(".ini", root);
+          chosen = browse(".ini", root);
           if (!chosen) continue;
-          edit(*chosen);
         }
+        if (edit(chosen ? *chosen : file)) return;
         break;
       }
     } else {
@@ -198,8 +206,9 @@ void UI::selectConfig() {
       int sel = 0;
       while ((sel = pick(Page::ConfigFile, t("main.which_file"), choices, "", sel)) >= 0) {
         app = sel ? App::GSM : target;
-        edit(sel ? folder + "OSDGSM.CNF" : file);
+        const bool completed = edit(sel ? folder + "OSDGSM.CNF" : file);
         app = target;
+        if (completed) return;
       }
     }
     if (single) return;
