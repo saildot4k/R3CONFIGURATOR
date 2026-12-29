@@ -76,7 +76,7 @@ private:
                 bool irx = false);
   void launches();
   Section autoSection() const { return {Group::Launch, bbl(app) ? "AUTO" : "Auto"}; }
-  Preview launchPreview(const Entry &entry, string *summary = nullptr, bool showMultiple = true) const;
+  Preview launchPreview(const Entry &entry, string *summary = nullptr, bool autoboot = false) const;
   void appendAutoRows(Rows &rows) const;
   void editAuto(View &view, int &sel, Key key);
   void moveEsr(View &view, int &sel, const Fields &options, int first);

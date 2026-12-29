@@ -8,6 +8,7 @@ set(IRX_FILES
     xfromman
     mcserv
     padman
+    poweroff
     usbd_mini
     bdm
     bdmfs_fatfs

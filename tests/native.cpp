@@ -358,6 +358,7 @@ void formats() {
       }
     }
     assert(!lang.get("language_name").empty());
+    assert(!lang.get("menu_entries.path_many").empty());
     assert(!lang.get("path_picker.dvd_hint").empty());
     assert(!lang.get("options_osdmenu.OSDSYS_boot.label").empty());
     for (string option : {"options_osdmenu.OSDSYS_browser_launcher", "options_osdmenu.path_DVDPLAYER_ELF",
@@ -1213,6 +1214,9 @@ void deviceChoices() {
     assert(choices.rows.size() == 2 && choices.rows[1].title == "Browse CONFIG.INI (CWD)");
     assert(choices.rows[0].title == (psx ? "mc1:/SYS-CONF/PSXBBL.INI" : "mc1:/SYS-CONF/PS2BBL.INI"));
     assert(choices.rows[0].ticker == Ticker::Title && choices.rows[1].ticker == Ticker::None);
+    const auto &browser = views.at(which + 3);
+    assert(browser.page == Page::Browser && browser.rows.at(1).title == "PROFILE");
+    assert(browser.rows[1].value.empty());
     assert(listed == Strings{"mc1:/"} && disk.count("mc1:/CONFIG.INI"));
   }
   // Back restores the selected folder, and a second Enter reopens it.
@@ -1381,7 +1385,7 @@ void launchPreviews() {
       } else if (page == Page::Categories) {
         const auto &automatic = rows[loader ? 1 : 3];
         assert(automatic.ticker == Ticker::Value);
-        assert(automatic.value == (loader ? "Multiple" : "(2 entries)") && automatic.help == expected);
+        assert(automatic.value == "(2 paths)" && automatic.help == expected);
         assert(dimParts(automatic) == dim);
       } else {
         const int first = loader ? 2 : 1;
@@ -1393,6 +1397,12 @@ void launchPreviews() {
         assert(rows[first + 2].help == (loader ? "Args: -mode=usb" : "third"));
       }
     }
+  }
+  for (App app : {App::PS2BBL, App::PSX}) {
+    const string named = "NAME_AUTO=Games\nLK_AUTO_E1=a\nLK_AUTO_E2=b\nLK_AUTO_E3=c\n";
+    assert(edit(app, named, {Back}) == named);
+    auto view = std::find_if(views.begin(), views.end(), [](const View &v) { return v.page == Page::Categories; });
+    assert(view != views.end() && view->rows[1].value == "Games (3 paths)");
   }
   auto preview = [](App app, const string &data) -> const Rows & {
     assert(edit(app, data, {Up, OK, Back, Back}) == data);
@@ -1421,7 +1431,7 @@ void launchPreviews() {
       "# boot_start=skip\nboot_start=\nboot_start=$PSBBN\nboot_start_arg1=-dev9=NICHDD\n"
       "boot_select=a\nboot_select=b\nboot_select=c\n# boot_circle=skip\n# boot_circle_arg1=skip\n"
       "boot_cross_arg1=orphan\n");
-  assert(rows[0].title == "Auto: (2 entries) (1 arg)" && rows[0].help == "mc1:/B.ELF → mc0:/A.ELF | args: -appid skip");
+  assert(rows[0].title == "Auto: (2 paths) (1 arg)" && rows[0].help == "mc1:/B.ELF → mc0:/A.ELF | args: -appid skip");
   assert(dimParts(rows[0]) == Strings{"skip"});
   assert(rows[1].title == "PlayStation Broadband Navigator");
   assert(rows[1].help == "skip → PlayStation Broadband Navigator | args: -dev9=NICHDD");
@@ -1431,7 +1441,7 @@ void launchPreviews() {
   assert(rows[4].disabled && rows[4].title == "skip" && rows[4].help == "skip skip" && rows[5].help.empty());
   assert(dimParts(rows[4]) == Strings{rows[4].help});
   const auto &off = preview(App::MBR, "# boot_auto=a\n# boot_auto=b\n# boot_auto_arg1=-appid\n").front();
-  assert(off.disabled && off.title == "Auto: (2 entries) (1 arg)" && off.help == "a → b | args: -appid");
+  assert(off.disabled && off.title == "Auto: (2 paths) (1 arg)" && off.help == "a → b | args: -appid");
   assert(dimParts(off) == Strings{off.help});
   assert(preview(App::MBR, "boot_auto=\n").front().title == "Auto: (empty)");
   const auto &start = preview(App::MBR,

@@ -384,7 +384,7 @@ void UI::categories() {
       row.ticker = Ticker::Value;
       const auto entries = doc.config.entries(app, autoSection());
       row.removable = entries.front().hasAssignments();
-      row.setPreview(launchPreview(entries.front(), &row.value));
+      row.setPreview(launchPreview(entries.front(), &row.value, true));
       row.disabled = !row.value.empty() && entries.front().disabled(app);
     }
     categories.hints = editorHints(label("enter"));

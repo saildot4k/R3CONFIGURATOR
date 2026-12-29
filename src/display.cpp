@@ -5,6 +5,7 @@
 #include "button.hpp"
 #include "textures.hpp"
 #include "glyphs.hpp"
+#include "devices/init.h"
 #include "devices/pad.h"
 #include <algorithm>
 #include <cstdlib>
@@ -65,9 +66,15 @@ u64 rgba(unsigned rgb, float alpha) {
 }
 
 void flip() {
+  device_poll_poweroff();
   gsKit_queue_exec(gs);
   gsKit_finish();
   gsKit_sync_flip(gs);
+}
+
+void waitFrame() {
+  device_poll_poweroff();
+  gsKit_vsync_wait();
 }
 
 void screen(int mode) {
@@ -678,7 +685,7 @@ ButtonMasks buttonMasks() {
 
 void holdScreen(u64 start, int milliseconds) {
   const u64 duration = MSec2TimerBusClock(milliseconds);
-  while (GetTimerSystemTime() - start < duration) gsKit_vsync_wait();
+  while (GetTimerSystemTime() - start < duration) waitFrame();
 }
 
 void drawSplash(GSTEXTURE &title, GSTEXTURE &loading) {
@@ -783,7 +790,7 @@ void loading(const View &view) {
 bool waitDeviceFrames(int count, bool allowBack) {
   const auto masks = buttonMasks();
   for (int i = 0; i < count; ++i) {
-    gsKit_vsync_wait();
+    waitFrame();
     if (pad.poll(pad_buttons(0, swapButtons), masks) == Back && allowBack) return false;
   }
   return true;
@@ -810,7 +817,7 @@ Key waitKey(const View &view, int selection) {
   bool flipped = true;
   for (;;) {
     // draw() already waits for a vertical sync when it flips the buffers.
-    if (!flipped) gsKit_vsync_wait();
+    if (!flipped) waitFrame();
     Sticks sticks = {};
     unsigned now = pad_buttons(0, swapButtons, &sticks);
     Key key = pad.poll(now, masks);

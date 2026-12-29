@@ -514,7 +514,7 @@ void UI::moveEsr(View &view, int &sel, const Fields &options, int first) {
   }
 }
 
-Preview UI::launchPreview(const Entry &entry, string *summary, bool showMultiple) const {
+Preview UI::launchPreview(const Entry &entry, string *summary, bool autoboot) const {
   const bool named = bbl(app) && !entry.nameOff && !entry.name.empty();
   if (summary) *summary = named ? entry.name : "";
   Preview help;
@@ -538,14 +538,12 @@ Preview UI::launchPreview(const Entry &entry, string *summary, bool showMultiple
   // A whole-key toggle preserves the individual path and argument flags.
   if (entry.off || !enabled) help.dim.assign(1, {0, help.text.size()});
   const size_t count = enabled ? enabled : total;
-  if (summary && showMultiple && count > 1) {
-    if (freeBoot(app) || app == App::MBR) {
-      *summary = "(" + to_string(count) + " " + t("menu_entries.entry_many") + ")";
-      if (app == App::MBR) *summary += " " + argCountLabel(argCount);
-    } else {
-      auto multiple = t("menu_entries.multiple");
-      *summary = named ? entry.name + " (" + multiple + ")" : multiple;
-    }
+  if (summary && count > 1 && (autoboot || !bbl(app))) {
+    const char *unit = autoboot ? "menu_entries.path_many" : "menu_entries.entry_many";
+    if (autoboot && language == "pl" && count % 10 >= 2 && count % 10 <= 4 && count % 100 / 10 != 1)
+      unit = "menu_entries.path_few";
+    *summary = (named ? entry.name + " " : "") + "(" + to_string(count) + " " + t(unit) + ")";
+    if (app == App::MBR) *summary += " " + argCountLabel(argCount);
   }
   return help;
 }
@@ -559,7 +557,7 @@ void UI::launches() {
       auto entries = doc.config.entries(app, {Group::Launch, key});
       const auto &e = entries.front();
       string summary;
-      auto help = launchPreview(e, &summary, !bbl(app));
+      auto help = launchPreview(e, &summary, key == "auto");
       if (app == App::MBR && !e.hasAssignments()) help.text = t("options_osdmbr.boot_" + key + ".desc");
       if (summary.empty()) summary = t("common.empty");
       rows.emplace_back(key == "auto" ? label("auto") + ": " + summary : summary, "", "", e.disabled(app));

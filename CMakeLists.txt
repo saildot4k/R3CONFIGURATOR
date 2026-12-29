@@ -98,6 +98,8 @@ target_link_libraries(${EE_BIN}
     fileXio
     pad
     rm
+    cdvd
+    poweroff
     libdebug.a
     r3_freetype
     gskit

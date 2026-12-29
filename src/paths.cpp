@@ -253,7 +253,7 @@ Input UI::browse(const string &extension, const string &root) {
     }), files.end());
     rows.reserve(files.size());
     for (const auto &f : files) {
-      rows.emplace_back(f.name, f.dir && !elf ? ">" : "");
+      rows.emplace_back(f.name);
       rows.back().ticker = Ticker::Title;
     }
     Hints hints{label("enter"), {}, {}, {}, label("back")};

@@ -1,15 +1,22 @@
 #include "devices/init.h"
 #include "devices/mc.h"
 #include "devices/pad.h"
+#include <atomic>
+#include <hdd-ioctl.h>
 #include <iopcontrol.h>
+#include <kernel.h>
+#include <libcdvd.h>
+#include <libpwroff.h>
 #include <loadfile.h>
 #include <rom0_info.h>
 #include <sbv_patches.h>
+#include <sifcmd.h>
 #include <sifrpc.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <usbhdfsd-common.h>
 
 #define NEWLIB_PORT_AWARE
 #include <fileXio_rpc.h>
@@ -42,6 +49,7 @@ IRX_DEFINE(extflash);
 IRX_DEFINE(xfromman);
 IRX_DEFINE(mcserv);
 IRX_DEFINE(padman);
+IRX_DEFINE(poweroff);
 IRX_DEFINE(usbd_mini);
 IRX_DEFINE(bdm);
 IRX_DEFINE(bdmfs_fatfs);
@@ -60,6 +68,11 @@ IRX_DEFINE(ps2fs);
 static uint32_t loadedModules = 0;
 static uint32_t loadedDevices = 0;
 static bool servicesReady = false;
+static std::atomic<bool> powerRequested{false};
+static bool powerRpcReady = false;
+static bool psxPowerHandler = false;
+// CDVDFSV sends this system command when CDVDMAN reports POFFRDY.
+static constexpr int cdPowerCommand = SIF_CMD_ID_SYSTEM | 0x12;
 
 // ps2hdd and ps2fs init args
 static const char *get_ps2hdd_args(uint32_t *len);
@@ -77,6 +90,7 @@ static ModuleListEntry moduleList[] = {
     INT_MODULE(mcman, NULL, Device_Basic),
     INT_MODULE(mcserv, NULL, Device_Basic),
     INT_MODULE(padman, NULL, Device_Basic),
+    INT_MODULE(poweroff, NULL, Device_Power),
     // MMCE
     INT_MODULE(mmceman, NULL, Device_MMCE),
     // DEV9
@@ -165,13 +179,95 @@ static int init_modules(uint32_t device) {
   return 0;
 }
 
+static void request_poweroff(void *) {
+  // Either notification can interrupt a save. Only the main thread touches storage.
+  powerRequested.store(true, std::memory_order_relaxed);
+}
+
+static void init_poweroff(bool desr) {
+  if (desr) {
+    // Initialize the CDVD interrupt handler before poweroff.irx chains it.
+    if (!sceCdInit(SCECdINoD))
+      printf("devices_init: PSX CDVD initialization failed\n");
+
+    // poweroff.irx can miss a power request delivered alongside command
+    // completion. Listen for the native CDVDFSV notification as well.
+    sceSifAddCmdHandler(cdPowerCommand, [](void *, void *) { request_poweroff(nullptr); }, nullptr);
+    psxPowerHandler = true;
+
+    // Restore DESR front-panel/DVR operation before starting the DVR drivers.
+    u32 status = 0;
+    if (!sceCdNoticeGameStart(0, &status) || status != 0)
+      printf("devices_init: PSX game-mode reset failed (status %u)\n", (unsigned)status);
+  }
+
+  // poweroffInit waits for its IOP server. Never bind a non-resident IRX.
+  powerRpcReady = init_modules(Device_Power) == 0 && poweroffInit() >= 0;
+  if (!powerRpcReady) {
+    printf("devices_init: power button service unavailable\n");
+    return;
+  }
+  poweroffSetCallback(request_poweroff, nullptr);
+
+  // gsKit busy-waits for vsync. The power RPC thread must be able to
+  // preempt the menu even when no filesystem call yields the CPU.
+  ee_thread_status_t ui{};
+  const int thread = GetThreadId();
+  if (ReferThreadStatus(thread, &ui) < 0 || ui.current_priority < 2) {
+    // Some launchers start the main thread at priority zero. Reserve 1
+    // for the notification and keep the UI immediately behind it.
+    ChangeThreadPriority(thread, 2);
+    ui.current_priority = 2;
+  }
+  if (ui.current_priority <= POWEROFF_THREAD_PRIORITY)
+    poweroffChangeThreadPriority(ui.current_priority - 1);
+}
+
+// A driver can be resident even if a later module in its stack failed.
+static bool module_loaded(const unsigned char *irx) {
+  for (unsigned i = 0; i < MODULE_COUNT; ++i)
+    if (moduleList[i].irx == irx) return (loadedModules & (1u << i)) != 0;
+  return false;
+}
+
+void device_poll_poweroff(void) {
+  if (!powerRequested.load(std::memory_order_relaxed) || (!powerRpcReady && !psxPowerHandler)) return;
+  powerRequested.store(false, std::memory_order_relaxed);
+
+  if (module_loaded(ps2fs_irx))
+    fileXioDevctl("pfs:", PDIOC_CLOSEALL, nullptr, 0, nullptr, 0);
+  if (module_loaded(ps2hdd_irx)) {
+    fileXioDevctl("hdd0:", HDIOC_IDLEIMM, nullptr, 0, nullptr, 0);
+    fileXioDevctl("hdd1:", HDIOC_IDLEIMM, nullptr, 0, nullptr, 0);
+  }
+  // mass: also targets ATA under BDM. Stop it before shutting down DEV9.
+  if (module_loaded(usbmass_bd_mini_irx))
+    fileXioDevctl("mass:", USBMASS_DEVCTL_STOP_ALL, nullptr, 0, nullptr, 0);
+  if (module_loaded(ps2dev9_irx))
+    fileXioDevctl("dev9x:", DDIOC_OFF, nullptr, 0, nullptr, 0);
+  if (powerRpcReady) {
+    poweroffShutdown();
+  } else {
+    // The native PSX event can arrive even when poweroff.irx failed to load.
+    u32 status = 0;
+    if (!sceCdPowerOff(&status) || status != 0)
+      printf("devices_init: PSX CDVD shutdown failed (status %u)\n", (unsigned)status);
+  }
+}
+
 void device_deinit(void) {
   if (servicesReady) {
+    device_poll_poweroff();
     pad_deinit();
     mc_deinit();
     fileXioExit();
     servicesReady = false;
   }
+  if (psxPowerHandler) {
+    sceSifRemoveCmdHandler(cdPowerCommand);
+    psxPowerHandler = false;
+  }
+  powerRpcReady = false;
   loadedDevices = 0;
   loadedModules = 0;
 }
@@ -184,9 +280,11 @@ int device_init(void) {
   int r = init_modules(Device_Basic);
   if (r < 0) return r;
 
-  // The remote is optional. Only bind librm after its RPC server is loaded.
+  // Every IOP reset drops the power service on both PS2 and PSX.
+  const bool desr = IsDESRMachine();
+  init_poweroff(desr);
   bool remoteReady = false;
-  if (r == 0 && IsDESRMachine()) {
+  if (desr) {
     remoteReady = init_modules(Device_Remote) == 0;
     if (!remoteReady)
       printf("devices_init: PSX remote modules unavailable\n");

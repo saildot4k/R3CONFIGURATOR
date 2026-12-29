@@ -118,14 +118,14 @@ bool enumerate(const string &path, vector<File> &files) {
     if (name.empty() || name == "." || name == "..") continue;
     bool hdd = starts(path, "hdd");
     if (hdd && (entry.stat.attr & APA_FLAG_SUB)) continue;
-    if (files.size() >= 8192) {
-      r = -1;
-      break;
-    }
+    if (files.size() >= 8192) break; // Keep r positive so overflow is never treated as EOF.
     files.push_back({name, hdd || FIO_S_ISDIR(entry.stat.mode)});
   }
-  fileXioDclose(fd);
-  return r == 0;
+  const int closed = fileXioDclose(fd);
+  if (r == 0) return true;
+  // MMCEMAN also returns -1 at EOF. Only accept it for browsing if the
+  // card acknowledged the close and the same directory is still accessible.
+  return r == -1 && starts(path, "mmce") && closed >= 0 && directory(path);
 }
 
 // Confirm absence in the nearest accessible parent, including when a

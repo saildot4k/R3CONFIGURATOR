@@ -10,12 +10,15 @@
 #define Device_BDM (1 << 5)    // Catch-all for BDM, only used by devices_guess_device_type
 #define Device_XFROM (1 << 6)  // XFROM external flash (DESR)
 #define Device_Remote (1 << 7) // Built-in PSX (DESR) infrared receiver
+#define Device_Power (1 << 8)  // PS2 and PSX power button
 
 // Load basic IOP modules (iomanX, fileXio, sio2man, mcman, mcserv, padman) and init device services.
 // Will reboot IOP and reinitialize device services on every call.
 // Returns 0 on success.
 int device_init(void);
 void device_deinit(void);
+// Service a power-button request on the main thread, outside file operations.
+void device_poll_poweroff(void);
 int device_prepare_mc1(void);
 
 // Load IOP modules by supported device type name.
