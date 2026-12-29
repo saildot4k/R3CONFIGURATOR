@@ -107,12 +107,11 @@ target_link_libraries(${EE_BIN}
     mc
 )
 
-# SAS/title.cfg metadata configuration:
-# - Version defaults to the app version shown in UI
-# - Release date is generated at build time (ordinal format)
-set(SAS_TITLE_VERSION "" CACHE STRING "Optional override for SAS/title.cfg Version field; defaults to app display version")
+# Share the release version between title.cfg and the BootManager script.
+set(SAS_TITLE_VERSION "" CACHE STRING "Optional version override for title.cfg and APPINFO.PBT")
 if(SAS_TITLE_VERSION STREQUAL "")
-  set(SAS_TITLE_VERSION_VALUE "${APP_VERSION_VALUE}")
+  # Match Actions for local git describe versions. BootManager adds its own v.
+  string(REGEX REPLACE "^v([0-9])" "\\1" SAS_TITLE_VERSION_VALUE "${APP_VERSION_VALUE}")
 else()
   set(SAS_TITLE_VERSION_VALUE "${SAS_TITLE_VERSION}")
 endif()
@@ -124,6 +123,8 @@ endif()
 set(SAS_TITLE_SOURCE "${CMAKE_SOURCE_DIR}/SAS/title.cfg")
 set(SAS_TITLE_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/generated/SAS/title.cfg")
 set(SAS_TITLE_GEN_SCRIPT "${CMAKE_SOURCE_DIR}/cmake/generate_title_cfg.cmake")
+set(SAS_APPINFO_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/generated/SAS/APPINFO.PBT")
+configure_file(SAS/APPINFO.PBT.in "${SAS_APPINFO_GENERATED}" @ONLY NEWLINE_STYLE CRLF)
 add_custom_command(
     TARGET ${EE_BIN} POST_BUILD
     COMMAND ${PS2DEV}/bin/ps2-packer $<TARGET_FILE:${EE_BIN}> ${CMAKE_CURRENT_BINARY_DIR}/${EE_BIN_PKD}
@@ -141,7 +142,7 @@ add_custom_target(package_native ALL
                              "-DTITLE_VERSION=${SAS_TITLE_VERSION_VALUE}"
                              -P "${SAS_TITLE_GEN_SCRIPT}"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different README.md r3configurator.cnf
-            "${CMAKE_CURRENT_BINARY_DIR}/${EE_BIN_PKD}" "${SAS_TITLE_GENERATED}"
+            "${CMAKE_CURRENT_BINARY_DIR}/${EE_BIN_PKD}" "${SAS_TITLE_GENERATED}" "${SAS_APPINFO_GENERATED}"
             SAS/icon.sys SAS/copy.icn SAS/del.icn SAS/list.icn "${OUTDIR}/"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     COMMENT "Copying native ELF and SAS assets to ${OUTDIR}"

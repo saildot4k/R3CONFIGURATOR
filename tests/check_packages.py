@@ -1,5 +1,6 @@
 """Read both release packages back and check them against the staged build."""
 
+import os
 from pathlib import Path
 import sys
 from zipfile import ZipFile
@@ -8,9 +9,15 @@ from zipfile import ZipFile
 def check(directory):
     save = "SYS_R3CONFIGURATOR"
     files = {
-        "copy.icn", "del.icn", "icon.sys", "list.icn", "title.cfg",
+        "copy.icn", "del.icn", "icon.sys", "list.icn", "title.cfg", "APPINFO.PBT",
         "r3configurator.elf", "README.md", "FONT-LICENSE",
     }
+    title = (directory / "title.cfg").read_text(encoding="utf-8")
+    version, = [line.removeprefix("Version=") for line in title.splitlines() if line.startswith("Version=")]
+    assert version and version == os.environ.get("CI_VERSION", version), "Unexpected SAS version"
+    script = (directory / "APPINFO.PBT").read_bytes().splitlines()
+    assert [line for line in script if line.startswith(b'SET "VERSION"')] == [f'SET "VERSION" "{version}"'.encode()]
+
     with ZipFile(directory / f"{save}.zip") as archive:
         assert sorted(archive.namelist()) == sorted(files | {"r3configurator.cnf"})
         for name in archive.namelist():
@@ -38,7 +45,7 @@ def check(directory):
             padding = (-len(data)) % 1024
             assert archive.read(padding) == bytes(padding), name
         assert not archive.read(1), "Unexpected trailing PSU data"
-    print("Verified ZIP and PSU contents, SAS timestamps and record padding.")
+    print(f"Verified ZIP and PSU contents, APPINFO.PBT version {version}, SAS timestamps and record padding.")
 
 
 if __name__ == "__main__":

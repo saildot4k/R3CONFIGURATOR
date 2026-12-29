@@ -10,7 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 SAVE = "SYS_R3CONFIGURATOR"
 FILES = (
     "README.md", "FONT-LICENSE", "r3configurator.elf", "r3configurator.cnf",
-    "title.cfg", "icon.sys", "copy.icn", "del.icn", "list.icn",
+    "title.cfg", "APPINFO.PBT", "icon.sys", "copy.icn", "del.icn", "list.icn",
 )
 
 

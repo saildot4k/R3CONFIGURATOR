@@ -51,7 +51,7 @@ The packed ELF and SAS files go to `release/`. The unpacked executable is `build
 By default, CMake compiles and links the PS2 application with `-Os -flto` before running PS2-Packer. GitHub Actions uses this profile for normal artifacts, nightlies and tagged releases.
 
 - `-DAPP_VERSION_OVERRIDE=...` sets the displayed version and default SAS version.
-- `-DSAS_TITLE_VERSION=...` overrides only the SAS version.
+- `-DSAS_TITLE_VERSION=...` overrides the version in both `title.cfg` and `APPINFO.PBT`.
 - `-DPOWERPC_UART=ON` enables Deckard UART output.
 - `-DENABLE_DEBUG=ON` or `-DCMAKE_BUILD_TYPE=Debug` builds the application with `-O2`, disables LTO and keeps C++ name demangling for fatal diagnostics. In GitHub Actions, choose **Run workflow** and check **Debug build** to produce a debug artifact. Debug runs skip release publishing.
 
@@ -67,9 +67,6 @@ For a local release, run these commands after building with Python 3.9 or newer 
 python3 tools/package.py release
 python3 tests/check_packages.py release
 ```
-
-The ZIP includes the sample `r3configurator.cnf`. The PSU omits the sample so it does not supply replacement settings. The packer writes the SAS ordering timestamp directly into the memory-card records, independent of the build machine's time zone. It matches the Windows packer's UTC directory time (`2098-12-21 14:31:10`) and Pacific file time (`2098-12-21 06:31:10`). The release date in `title.cfg` remains the build date.
-
 
 ## Credits and license
 
