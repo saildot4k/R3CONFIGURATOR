@@ -74,17 +74,18 @@ static uint32_t remoteButtons(bool swapButtons) {
     key = (key & ~0xffu) | RM_DESR_MODE_1;
 
   switch (key) {
-  // The UI swaps the raw pad mask later. Keep the labeled remote actions fixed.
+  // Only the dedicated Enter and Return keys have fixed actions.
   case RM_DESR_ENTER:
-  case RM_DESR_CIRCLE:
   case RM_DVD_ENTER:
     return swapButtons ? PAD_CIRCLE : PAD_CROSS;
-  case RM_DESR_CROSS_BACK:
   case RM_DESR_RETURN:
   case RM_DVD_RETURN:
     return swapButtons ? PAD_CROSS : PAD_CIRCLE;
+  // Pass face buttons through unchanged. The UI applies swap_buttons once.
+  case RM_DESR_CROSS_BACK:
   case RM_PS2_CROSS:
     return PAD_CROSS;
+  case RM_DESR_CIRCLE:
   case RM_PS2_CIRCLE:
     return PAD_CIRCLE;
   case RM_DESR_START:
