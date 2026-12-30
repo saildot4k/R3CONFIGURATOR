@@ -36,10 +36,6 @@ bool PathTarget::conflicts(const string &value) const {
 }
 
 namespace {
-string commandFor(const Entry &entry) {
-  return entry.slots.size() == 1 ? lower(entry.slots.front().path.text) : "";
-}
-
 bool supportsArguments(const string &path) {
   const auto command = lower(trim(path));
   return command != "dvd" && command != "poweroff" && command != "osdsys";
@@ -90,7 +86,7 @@ Key UI::actionPopup(View &view, int selected, bool canMove, bool canAdd, bool ca
   if (canAdd && view.page == Page::MenuEntries && !freeBoot(app)) {
     add("add_entry", Select);
     add("insert_separator", InsertSeparator);
-  } else if (canAdd) add("insert", Select);
+  } else if (canAdd) add(view.rows[selected].insertKey, Select);
   if (canRemove) add("remove", Square);
   int choice = popup(view, selected, Square, std::move(choices));
   view.popup = {};
@@ -151,6 +147,12 @@ Key UI::entryMenu(Page page, View view, int &selected, int first, vector<T> &ite
     row.triangle = label(row.disabled ? "enable" : "disable");
   }
   Key key = menu(page, view, selected);
+  return listActions(key, view, selected, first, items, canAdd, irx);
+}
+
+template<class T>
+Key UI::listActions(Key key, View &view, int &selected, int first, vector<T> &items, bool canAdd, bool irx) {
+  const int size = items.size();
   if (key == Select && !canAdd) return None;
   if (key != Square && key != L1 && key != R1) return key;
   int i = selected - first;
@@ -183,66 +185,97 @@ Key UI::entryMenu(Page page, View view, int &selected, int first, vector<T> &ite
   return None;
 }
 
-void UI::arguments(Values &args, const Strings &paths, bool modified) {
-  const auto original = args;
-  const ArgumentProfile profile(paths);
-  const string path = paths.empty() ? "" : paths.front();
-  int sel = 0;
-  auto insert = [&](int index) {
-    auto value = argument(path, profile, args);
-    if (!value) return;
-    args.insert(args.begin() + index, Value{*value});
-    sel = index;
-    if (profile.network(*value) && confirm(t("net.prompt"), *value)) networkSettings(profile, *value);
-  };
-  if (args.empty()) insert(0);
-  while (!args.empty()) {
-    Rows rows;
-    for (auto &a : args) {
+void UI::markActions(Rows &rows, int first, bool empty, const char *insertKey) const {
+  for (int i = first; i < int(rows.size()); ++i) {
+    auto &row = rows[i];
+    row.actionable = true;
+    row.insertKey = insertKey;
+    if (!empty) row.triangle = label(row.disabled ? "enable" : "disable");
+  }
+}
+
+int UI::appendArguments(Rows &rows, const Values &args) const {
+  rows.emplace_back(t("menu_entries.arguments") + ":");
+  rows.back().heading = true;
+  const int first = rows.size();
+  if (args.empty() || (args.size() == 1 && args.front().text.empty())) {
+    rows.emplace_back(t("menu_entries.no_arguments"));
+  } else {
+    for (const auto &a : args) {
       rows.emplace_back(a.text.empty() ? t("common.empty") : a.text, "", argumentHelp(a.text), a.off);
       rows.back().ticker = Ticker::Title;
     }
-    Key k = entryMenu(Page::Arguments, {t("menu_entries.arguments"), pathLabel(path, args), std::move(rows)},
-                      sel, 0, args, true, modified || args != original);
-    if (k == Back) return;
-    if (k == Select) {
-      insert(sel + 1);
-      continue;
-    }
-    auto &arg = args[sel];
-    if (k == Square) {
-      args.erase(args.begin() + sel);
-      continue;
-    }
-    if (k != OK && k != Triangle) continue;
-    string value = arg.text;
-    if (k == OK) {
-      if (profile.network(value)) {
-        Key choice = dialog(t("net.prompt"), value, {t("hint.yes"), {}, {}, label("edit"), label("back")});
-        if (choice == OK) networkSettings(profile, value);
-        if (choice != Triangle) continue;
-      }
-      const string token = value.substr(0, value.find('=') + 1);
-      if (profile.nhddl && (token == "-lang=" || token == "-probe_delay=" || token == "-autolaunch=" ||
-                            token == "-neutrino=" || token == "-dvd=")) {
-        auto param = nhddlParameter(token, value.substr(token.size()));
-        if (!param) continue;
-        value = token + *param;
-      } else {
-        auto text = input(t("menu_entries.edit_argument_prompt"), value);
-        if (!text || text->empty() || *text == value) continue;
-        value = *text;
-      }
-    }
-    const bool enable = k == Triangle ? arg.off : !arg.off;
-    if (enable && profile.conflicts(args, value, &arg)) {
-      notice(t("path_picker.invalid_selection_title"), t("nhddl.conflict"));
-      continue;
-    }
-    arg.text = value;
-    arg.off = !enable;
-    if (enable && profile.network(value) && confirm(t("net.prompt"), value)) networkSettings(profile, value);
   }
+  markActions(rows, first, args.empty(), "insert_arg");
+  return first;
+}
+
+void UI::argumentAction(Key k, Values &args, int &selected, int first, const Strings &paths) {
+  const int index = selected - first;
+  if (k == Square) {
+    args.erase(args.begin() + index);
+    selected = first + std::max(0, std::min(index, int(args.size()) - 1));
+    return;
+  }
+  if (k != Select && k != OK && k != Triangle) return;
+  Value *current = args.empty() ? nullptr : &args[index];
+  // Both shared and per-slot arguments use the same video/compatibility editor.
+  if (k == OK && current) {
+    const auto eq = current->text.find('=');
+    if (lower(trim(current->text.substr(0, eq))) == "-gsm") {
+      auto mode = gsm(eq == string::npos ? "" : lower(trim(current->text.substr(eq + 1))));
+      if (!mode) return;
+      if (mode->empty()) current->off = true;
+      else current->text = "-gsm=" + *mode;
+      return;
+    }
+  }
+  const ArgumentProfile profile(paths);
+  const bool vacant = current && current->text.empty();
+  if (k == Select || (k == OK && (!current || vacant || bbl(app)))) {
+    const Value *editing = k == OK && !vacant ? current : nullptr;
+    auto value = argument(paths.empty() ? "" : paths.front(), profile, args, editing);
+    if (!value) return;
+    if (vacant || editing) {
+      current->text = *value;
+      if (vacant) current->off = false;
+    } else {
+      const int pos = args.empty() ? 0 : index + 1;
+      args.insert(args.begin() + pos, Value{*value});
+      selected = first + pos;
+    }
+    if (profile.network(*value) && confirm(t("net.prompt"), *value)) networkSettings(profile, *value);
+    return;
+  }
+  if (args.empty()) return;
+  auto &arg = args[index];
+  string value = arg.text;
+  if (k == OK) {
+    if (profile.network(value)) {
+      Key choice = dialog(t("net.prompt"), value, {t("hint.yes"), {}, {}, label("edit"), label("back")});
+      if (choice == OK) networkSettings(profile, value);
+      if (choice != Triangle) return;
+    }
+    const string token = value.substr(0, value.find('=') + 1);
+    if (profile.nhddl && (token == "-lang=" || token == "-probe_delay=" || token == "-autolaunch=" ||
+                          token == "-neutrino=" || token == "-dvd=")) {
+      auto param = nhddlParameter(token, value.substr(token.size()));
+      if (!param) return;
+      value = token + *param;
+    } else {
+      auto text = input(t("menu_entries.edit_argument_prompt"), value);
+      if (!text || text->empty() || *text == value) return;
+      value = *text;
+    }
+  }
+  const bool enable = k == Triangle ? arg.off : !arg.off;
+  if (enable && profile.conflicts(args, value, &arg)) {
+    notice(t("path_picker.invalid_selection_title"), t("nhddl.conflict"));
+    return;
+  }
+  arg.text = value;
+  arg.off = !enable;
+  if (enable && profile.network(value) && confirm(t("net.prompt"), value)) networkSettings(profile, value);
 }
 
 string UI::slotLabel(const Slot &slot, const Values &args) const {
@@ -274,26 +307,25 @@ void UI::editSlot(Entry &entry, int index, const string &button, const Entry &or
   const string title = (button == "AUTO" ? "AUTO - E" : "- E") + to_string(slot.index);
   int sel = 0;
   while (!saving) {
-    const bool disc = ArgumentProfile({slot.path.text}).disc;
-    string args = t(disc ? "menu_entries.launch_disc_options" : "menu_entries.arguments");
-    if (!disc) args += ": " + to_string(slot.args.size());
-    else if (!slot.args.empty()) args += " (" + to_string(slot.args.size()) + ")";
-    const string path = slotLabel(slot, slot.args);
-    Row file(t("menu_entries.path") + ": " + path, "", "", entry.off || slot.path.off);
+    auto hints = editorHints(label("edit"));
+    if (!(entry == original)) hints.start = label("save_config");
+    View view{title, entry.name, {}, hints};
+    auto &file = view.rows.emplace_back(t("menu_entries.path") + ": " + slotLabel(slot, slot.args),
+                                       "", "", entry.off || slot.path.off);
     auto preview = argsPreview(slot.args, " ");
     if (preview.text.empty()) file.help = pathHelp(slot.path.text, slot.args);
     else file.setPreview(std::move(preview), file.disabled);
+    file.removable = true;
     file.ticker = Ticker::Title;
     file.triangle = label(file.disabled ? "enable" : "disable");
-    const bool changed = !(entry == original);
-    auto hints = editorHints(label("edit"));
-    if (changed) hints.start = label("save_config");
-    View view{title, "", {file, args}, hints};
+    const int argFirst = appendArguments(view.rows, slot.args);
     if (button != "AUTO") view.titleIcon = lower(button);
     Key key = menu(Page::SlotOptions, view, sel);
     if (key == Back) return;
-    if (sel == 1) {
-      if (key == OK) arguments(slot.args, {slot.path.text}, changed);
+    if (sel >= argFirst) {
+      key = listActions(key, view, sel, argFirst, slot.args, true);
+      if (key == Back) return;
+      if (key != None) argumentAction(key, slot.args, sel, argFirst, {slot.path.text});
     } else if (key == OK) {
       editPath(entry, Group::Launch, index, false);
     } else if (key == Triangle) {
@@ -319,7 +351,8 @@ bool UI::editPath(Entry &entry, Group group, int index, bool insert) {
   }
   auto &slot = slots[index];
   if (slot.path.text.empty()) {
-    if (entry.off && (perSlot || (group == Group::Menu && !freeBoot(app)))) entry.enableOnly(slot.index);
+    if (entry.off && (perSlot || app == App::MBR || (group == Group::Menu && !freeBoot(app))))
+      entry.enableOnly(slot.index);
     slot.path.off = false;
   }
   slot.path.text = *value;
@@ -328,15 +361,94 @@ bool UI::editPath(Entry &entry, Group group, int index, bool insert) {
   return true;
 }
 
+// OSDMenu paths are fallbacks for one shared argument list. Keep the two
+// ranges independent so moving or deleting a row never crosses the heading.
+void UI::sharedEntry(Entry &entry, const Section &section, bool modified) {
+  const auto original = entry;
+  const bool named = section.type == Group::Menu;
+  const bool keyed = !named && section.button != "auto";
+  const string title = named ? t("menu_entries.entry_index") + " " + to_string(entry.index)
+                             : keyed ? "- " + label("launch_key") : label("auto");
+  auto &slots = entry.slots;
+  auto &args = entry.args;
+  int sel = 0;
+  while (!saving) {
+    Rows rows;
+    if (named) {
+      const string name = entry.name.empty() ? t("menu_entries.none_set") : entry.name;
+      rows.emplace_back(t("menu_entries.name") + " " + name, "", "", entry.disabled(app));
+      rows.back().ticker = Ticker::Title;
+    }
+    const int pathFirst = rows.size();
+    const bool canAdd = slots.size() < 4096 && std::none_of(slots.begin(), slots.end(), [](const Slot &slot) {
+      return exclusive(slot.path.text, false);
+    });
+    int argFirst = -1;
+    if (!named || !starts(entry.name, "$!")) {
+      const auto preview = argsPreview(args);
+      for (const auto &slot : slots) {
+        rows.emplace_back(slotLabel(slot, args), "", pathHelp(slot.path.text, args), entry.off || slot.path.off);
+        auto &row = rows.back();
+        row.ticker = Ticker::Title;
+        if (!preview.text.empty() && !slot.path.text.empty() && supportsArguments(slot.path.text))
+          row.setPreview(preview, row.disabled);
+      }
+      if (slots.empty()) rows.emplace_back(t("menu_entries.no_paths"), "", t("path_picker.add_path_choose_device"));
+      else if (slots.size() == 1 && slots.front().path.text.empty()) rows.back().title = t("menu_entries.no_paths");
+      markActions(rows, pathFirst, slots.empty(), "insert_path");
+      if (showArguments(entry)) argFirst = appendArguments(rows, args);
+    }
+    auto hints = editorHints(label("edit"));
+    if (modified || !(entry == original)) hints.start = label("save_config");
+    View view{title, "", std::move(rows), hints};
+    if (keyed) view.titleIcon = lower(section.button);
+    Key k = menu(named ? Page::MenuEntry : Page::Paths, view, sel);
+    if (k == Back) return;
+    if (sel < pathFirst) {
+      if (k == OK) {
+        auto name = input(t("menu_entries.entry_name_prompt"), entry.name, 79, InputMode::Glyphs);
+        if (name && !name->empty()) entry.name = *name;
+      }
+      continue;
+    }
+    if (argFirst >= 0 && sel >= argFirst) {
+      k = listActions(k, view, sel, argFirst, args, true);
+      if (k == Back) return;
+      if (k != None) argumentAction(k, args, sel, argFirst, argumentPaths(entry, app));
+      continue;
+    }
+    k = listActions(k, view, sel, pathFirst, slots, canAdd);
+    if (k == Back) return;
+    int i = sel - pathFirst;
+    if (k == Select || k == OK) {
+      bool insert = slots.empty();
+      if (k == Select && !slots.empty()) {
+        // Reuse a vacant assignment before renumbering existing fallbacks.
+        auto empty = std::find_if(slots.begin(), slots.end(), [](const Slot &slot) { return slot.path.text.empty(); });
+        insert = empty == slots.end();
+        i = insert ? i + 1 : int(empty - slots.begin());
+      }
+      if (editPath(entry, section.type, i, insert)) sel = pathFirst + i;
+    } else if (k == Triangle && !slots.empty()) {
+      if (entry.off) entry.enableOnly(slots[i].index);
+      else slots[i].path.off = !slots[i].path.off;
+    } else if (k == Square) {
+      slots.erase(slots.begin() + i);
+      renumber(slots);
+      if (i && i == int(slots.size())) --sel;
+    }
+  }
+}
+
 void UI::paths(Entry &entry, const Section &section, bool modified) {
+  if (app == App::MBR || app == App::OSD || app == App::HOSD) return sharedEntry(entry, section, modified);
   const Group group = section.type;
   const auto original = entry;
   bool irx = group == Group::IRX;
   bool perSlot = bbl(app) && !irx;
   bool fixed = freeBoot(app) && group == Group::Menu;
-  const bool sharedMenu = group == Group::Menu && !fixed;
   bool hasName = perSlot || fixed;
-  int limit = freeBoot(app) ? 3 : (irx || perSlot) ? 10 : 4096;
+  int limit = freeBoot(app) ? 3 : 10;
   auto &slots = entry.slots;
   int sel = 0;
   // Fixed FMCB/FHDB menu entries and keys with arguments still need their
@@ -349,7 +461,7 @@ void UI::paths(Entry &entry, const Section &section, bool modified) {
     if (freeBoot(app) && entry.off) entry.enableOnly(slots.front().index);
     sel = int(hasName);
   }
-  while (!sharedMenu || !slots.empty()) {
+  while (true) {
     Rows rows;
     if (perSlot) {
       const auto name = entry.name.empty() ? t("common.name_not_defined") : entry.name;
@@ -358,7 +470,6 @@ void UI::paths(Entry &entry, const Section &section, bool modified) {
     } else if (fixed) {
       rows.emplace_back(t("menu_entries.edit_name"), entry.name, "", entry.nameOff || entry.disabled(app));
     }
-    const auto sharedArgs = sharedMenu || app == App::MBR ? argsPreview(entry.args) : Preview{};
     for (auto &slot : slots) {
       const auto &args = perSlot ? slot.args : entry.args;
       string title = slotLabel(slot, args);
@@ -367,8 +478,6 @@ void UI::paths(Entry &entry, const Section &section, bool modified) {
                         entry.off || slot.path.off);
       rows.back().ticker = Ticker::Title;
       if (perSlot) showSlotArgs(rows.back(), &slot);
-      else if (!sharedArgs.text.empty() && !slot.path.text.empty() && supportsArguments(slot.path.text))
-        rows.back().setPreview(sharedArgs, rows.back().disabled);
     }
     bool canAdd = int(slots.size()) < limit && std::none_of(slots.begin(), slots.end(), [&](const Slot &slot) {
       return exclusive(slot.path.text, false);
@@ -381,23 +490,9 @@ void UI::paths(Entry &entry, const Section &section, bool modified) {
     } else if (slots.empty() && !perSlot) {
       rows.push_back(insertRow(t(freeBoot(app) ? "common.not_set" : "menu_entries.add_path")));
     }
-    int argsRow = -1;
-    if (app == App::MBR && (!slots.empty() || !entry.args.empty()) && showArguments(entry)) {
-      argsRow = rows.size();
-      string title = t(commandFor(entry) == "cdrom" ? "menu_entries.launch_disc_options" : "menu_entries.arguments");
-      if (!entry.args.empty()) title += " (" + to_string(entry.args.size()) + ")";
-      rows.emplace_back(title, "", commandFor(entry) == "cdrom" ? t("menu_entries.cdrom_hint") : "");
-    }
     string title = irx ? t("menu_entries.edit_irx_entries") : label("paths");
     const bool keyed = group == Group::Launch && section.button != "auto";
     if (keyed) title = "- " + label("launch_key");
-    if (sharedMenu) {
-      title = t("menu_entries.paths_for_entry_title");
-      auto pos = title.rfind("%s");
-      if (pos != string::npos) title.replace(pos, 2, to_string(entry.index));
-      pos = title.find("%s");
-      if (pos != string::npos) title.replace(pos, 2, entry.name.empty() ? t("common.name_not_defined") : entry.name);
-    }
     bool changed = modified || !(entry == original);
     string subtitle = irx && slots.empty() ? t("menu_entries.irx_order_hint") : fixed ? entry.name : "";
     View view{title, subtitle, std::move(rows)};
@@ -414,19 +509,10 @@ void UI::paths(Entry &entry, const Section &section, bool modified) {
       if (name && (!name->empty() || perSlot)) entry.name = *name;
       continue;
     }
-    if (k == OK && sel == argsRow) {
-      arguments(entry.args, argumentPaths(entry, app), changed);
-      continue;
-    }
     bool add = canAdd && (k == Select || (k == OK && i >= size));
     if (!add && (i < 0 || i >= size)) continue;
     if (add || k == OK) {
-      if (add && sharedMenu) {
-        // OSDMenu fills a vacant path before appending a fallback.
-        auto empty = std::find_if(slots.begin(), slots.end(), [](const Slot &s) { return s.path.text.empty(); });
-        i = empty - slots.begin();
-        add = empty == slots.end();
-      } else if (add) i = std::min(i + 1, size);
+      if (add) i = std::min(i + 1, size);
       if ((add || !perSlot) && !editPath(entry, group, i, add)) continue;
       sel = i + int(hasName);
       if (perSlot) editSlot(entry, i, section.button, original);
@@ -617,42 +703,6 @@ void UI::launches() {
   }
 }
 
-void UI::menuEntry(Entry &entry, bool modified) {
-  if (freeBoot(app)) return paths(entry, {Group::Menu}, modified);
-  const auto original = entry;
-  int sel = 0;
-  while (!saving) {
-    const bool separator = starts(entry.name, "$!");
-    const bool disc = commandFor(entry) == "cdrom";
-    Rows rows = {t("menu_entries.edit_name")};
-    if (!separator) {
-      rows.emplace_back(label("paths"));
-      if (showArguments(entry)) rows.emplace_back(t(disc ? "menu_entries.launch_disc_options" : "menu_entries.arguments"),
-                                                 "", disc ? t("menu_entries.cdrom_hint") : "");
-    }
-    bool changed = modified || !(entry == original);
-    auto hints = editorHints(label("edit"));
-    if (changed) hints.start = label("save_config");
-    string name = separator ? entry.name.substr(2) : entry.name;
-    if (name.empty()) name = t("common.name_not_defined");
-    View view{t("menu_entries.entry_index") + " " + to_string(entry.index),
-              t("menu_entries.name") + " " + name, std::move(rows), hints};
-    auto count = [&](size_t n, const string &key) {
-      return n ? to_string(n) + " " + t("menu_entries." + key) : t("menu_entries.none");
-    };
-    view.summary = t("menu_entries.paths") + " " + count(entry.slots.size(), "path_s") +
-                   ", " + t("menu_entries.args") + " " + count(entry.args.size(), "arg_s");
-    Key k = menu(Page::MenuEntry, view, sel);
-    if (k == Back) return;
-    if (k != OK) continue;
-    if (sel == 0) {
-      auto edited = input(t("menu_entries.entry_name_prompt"), entry.name, 79, InputMode::Glyphs);
-      if (edited && !edited->empty()) entry.name = *edited;
-    } else if (sel == 1) paths(entry, {Group::Menu}, changed);
-    else arguments(entry.args, argumentPaths(entry, app), changed);
-  }
-}
-
 void UI::menus() {
   Section section{Group::Menu};
   const auto original = doc.config.entries(app, section);
@@ -691,10 +741,7 @@ void UI::menus() {
         if (!name || (!separator && name->empty())) continue;
         draft.name = separator && !starts(*name, "$!") ? "$!" + *name : *name;
       } else {
-        // Confirm on an empty list starts with the device picker. Insert
-        // from Actions goes straight to the shared name/paths/args editor.
-        if (k == OK && !editPath(draft, Group::Menu, 0, true)) continue;
-        menuEntry(draft, changed || !draft.slots.empty());
+        paths(draft, section, changed);
         if (draft.name.empty() && draft.slots.empty() && draft.args.empty()) continue;
       }
       entries.insert(entries.begin() + pos, std::move(draft));
@@ -709,7 +756,7 @@ void UI::menus() {
           continue;
         }
         const bool atLimit = !freeBoot(app) && full && (entry.disabled(app) || entry.name.empty());
-        menuEntry(entry, changed);
+        paths(entry, section, changed);
         // Defining the first path or a missing name can also enable an item.
         if (atLimit && !entry.disabled(app) && !entry.name.empty()) {
           entry.off = true;

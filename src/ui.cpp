@@ -67,17 +67,13 @@ Key UI::menu(Page page, View &view, int &selected) {
       if (row.removable) view.hints.square = label("remove");
       if (row.testTransition) view.hints.square = t("editor.test_label");
       if (row.insert) view.hints.cross = label("insert");
-      if (page == Page::SlotOptions) {
-        if (selected == 0) view.hints.square = label("remove");
-        else view.hints.cross = label("enter");
-      }
     }
     auto key = waitKey(view, selected);
     if (key == Up || key == Down) {
       if (count) {
         do { selected = wrap(selected + (key == Down ? 1 : -1), count); }
-        while (view.rows[selected].disabled &&
-               (view.rows[selected].testTransition || page == Page::ArgumentPicker || page == Page::PathPicker));
+        while (view.rows[selected].heading || (view.rows[selected].disabled &&
+               (view.rows[selected].testTransition || page == Page::ArgumentPicker || page == Page::PathPicker)));
       }
     } else if (key == Start && !view.hints.start.empty() && !doc.path.empty()) {
       if (page == Page::NetworkFields) return Start;

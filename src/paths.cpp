@@ -43,6 +43,11 @@ struct Argument {
   const char *help;
   const char *example = "";
   const char *detail = "";
+
+  bool matches(std::string_view value) const {
+    const std::string_view key(token);
+    return key.back() == '=' ? value.substr(0, key.size()) == key : value == key;
+  }
 };
 
 constexpr Argument presets[] = {
@@ -378,9 +383,7 @@ Input UI::path(const string &current, Group group, Values &args, PathTarget targ
 
 string UI::argumentHelp(const string &value) const {
   for (const auto &preset : presets) {
-    const std::string_view token = preset.token;
-    if (value.compare(0, token.size(), token) != 0) continue;
-    if (token.back() != '=' && value.size() != token.size()) continue;
+    if (!preset.matches(value)) continue;
     string help = t(preset.help);
     auto marker = help.find("%s");
     if (marker != string::npos) help.replace(marker, 2, preset.detail);
@@ -434,12 +437,15 @@ Input UI::nhddlParameter(const string &token, const string &current) {
   }
 }
 
-Input UI::argument(const string &launchPath, const ArgumentProfile &profile, const Values &args) {
+Input UI::argument(const string &launchPath, const ArgumentProfile &profile, const Values &args,
+                   const Value *editing) {
   Strings used;
-  for (const auto &arg : args) used.push_back(argumentKey(arg.text));
+  for (const auto &arg : args)
+    if (&arg != editing) used.push_back(argumentKey(arg.text));
   auto has = [&](const string &key) { return std::find(used.begin(), used.end(), key) != used.end(); };
   Rows rows = {{t("menu_entries.new_argument_prompt"), "", t("arg_presets.manual")}};
   vector<const char *> options;
+  int sel = 0;
   auto add = [&](Preset group, const char *heading = nullptr) {
     if (heading) {
       rows.emplace_back(t(heading), "", "", true);
@@ -450,9 +456,10 @@ Input UI::argument(const string &launchPath, const ArgumentProfile &profile, con
       if (!platform.psx && std::string_view(preset.token) == "-device=dvr") continue;
       options.push_back(preset.token);
       const bool taken = has(argumentKey(preset.token));
-      const bool blocked = !taken && profile.conflicts(args, preset.token);
+      const bool blocked = !taken && profile.conflicts(args, preset.token, editing);
       string title = string(preset.token) + preset.example;
       if (taken || blocked) title += " (" + t(taken ? "arg_presets.in_use" : "nhddl.incompatible") + ")";
+      else if (editing && preset.matches(editing->text)) sel = rows.size();
       rows.emplace_back(title, "", argumentHelp(preset.token), taken || blocked);
     }
   };
@@ -478,15 +485,14 @@ Input UI::argument(const string &launchPath, const ArgumentProfile &profile, con
   }
 
   View picker{t("menu_entries.arguments"), pathLabel(launchPath, args), std::move(rows)};
-  int sel = 0;
   while (true) {
     Key key = menu(Page::ArgumentPicker, picker, sel);
     if (key == Back) return {};
     if (key != OK) continue;
     if (sel == 0) {
-      auto text = input(t("menu_entries.new_argument_prompt"));
+      auto text = input(t("menu_entries.new_argument_prompt"), editing ? editing->text : "");
       if (!text || text->empty()) continue;
-      if (profile.conflicts(args, *text)) {
+      if (profile.conflicts(args, *text, editing)) {
         notice(t("path_picker.invalid_selection_title"), t("nhddl.conflict"));
         continue;
       }
@@ -495,13 +501,14 @@ Input UI::argument(const string &launchPath, const ArgumentProfile &profile, con
     if (picker.rows[sel].disabled) continue;
     string cmd = options[sel - 1];
     if (cmd.back() != '=') return cmd;
+    const string current = editing && starts(editing->text, cmd) ? editing->text.substr(cmd.size()) : "";
     Input param;
-    if (cmd == "-gsm=") param = gsm("");
+    if (cmd == "-gsm=") param = gsm(current);
     else if (cmd == "-dkwdrv=") {
       Values unused;
-      param = path("", Group::Menu, unused);
-    } else if (cmd == "-titleid=") param = input(cmd, "", 11, InputMode::Title);
-    else param = nhddlParameter(cmd);
+      param = path(current, Group::Menu, unused);
+    } else if (cmd == "-titleid=") param = input(cmd, current, 11, InputMode::Title);
+    else param = nhddlParameter(cmd, current);
     if (!param || param->empty()) continue;
     return cmd + *param;
   }

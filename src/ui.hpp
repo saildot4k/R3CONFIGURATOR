@@ -76,6 +76,8 @@ private:
   template<class T>
   Key entryMenu(Page page, View view, int &selected, int first, vector<T> &items, bool canAdd, bool modified,
                 bool irx = false);
+  template<class T>
+  Key listActions(Key key, View &view, int &selected, int first, vector<T> &items, bool canAdd, bool irx = false);
   void launches();
   Section autoSection() const { return {Group::Launch, bbl(app) ? "AUTO" : "Auto"}; }
   Preview launchPreview(const Entry &entry, string *summary = nullptr, bool autoboot = false) const;
@@ -83,7 +85,7 @@ private:
   void editAuto(View &view, int &sel, Key key);
   void moveEsr(View &view, int &sel, const Fields &options, int first);
   void menus();
-  void menuEntry(Entry &entry, bool modified);
+  void sharedEntry(Entry &entry, const Section &section, bool modified);
   void paths(Entry &entry, const Section &section, bool modified = false);
   bool editPath(Entry &entry, Group group, int index, bool insert);
   string slotLabel(const Slot &slot, const Values &args) const;
@@ -91,7 +93,9 @@ private:
   string argCountLabel(size_t count) const;
   void showSlotArgs(Row &row, const Slot *slot) const;
   void editSlot(Entry &entry, int index, const string &button, const Entry &original);
-  void arguments(Values &args, const Strings &paths, bool modified);
+  void markActions(Rows &rows, int first, bool empty, const char *insertKey) const;
+  int appendArguments(Rows &rows, const Values &args) const;
+  void argumentAction(Key key, Values &args, int &selected, int first, const Strings &paths);
 
   string deviceLabel(const string &path) const;
   string bblDeviceHint() const;
@@ -103,7 +107,8 @@ private:
   Strings pathDevices() const;
   Input browse(const string &extension, const string &root, bool literal = false);
   Input path(const string &current, Group group, Values &args, PathTarget target = {});
-  Input argument(const string &launchPath, const ArgumentProfile &profile, const Values &args);
+  Input argument(const string &launchPath, const ArgumentProfile &profile, const Values &args,
+                 const Value *editing = nullptr);
   Input nhddlParameter(const string &token, const string &current = {});
   void networkSettings(const ArgumentProfile &profile, const string &arg);
   void networkFields(const string &file);

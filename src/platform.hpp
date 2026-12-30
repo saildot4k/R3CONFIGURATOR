@@ -74,7 +74,7 @@ enum class Scene { List, Main, Editor, Keyboard, Dialog, Credits, Exit, Loading 
 enum class Page {
   Default, Main, ConfigDevice, ConfigFile, Categories, Fields,
   LaunchKeys, MenuEntries, MenuEntry, SlotOptions,
-  Paths, PathPicker, Arguments, ArgumentPicker, Browser,
+  Paths, PathPicker, ArgumentPicker, Browser,
   GameTitles, VideoMode, Compatibility, SaveDialog, Notice, NetworkFiles, NetworkFields
 };
 struct Hints {
@@ -105,6 +105,8 @@ struct Row {
   string icon = {};
   string triangle = {};
   bool actionable = false, removable = false, insert = false, testTransition = false, inlineValue = false;
+  bool heading = false;
+  const char *insertKey = "insert";
   Ticker ticker = Ticker::None;
   Row(const char *title) : title(title) {}
   Row(string title, string value = {}, string help = {}, bool disabled = false)
