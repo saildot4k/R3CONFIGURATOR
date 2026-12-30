@@ -50,6 +50,7 @@ Read list(const string &path, vector<File> &files) {
   listed.push_back(path);
   if (!unavailable.empty() && starts(path, unavailable)) return Read::Unavailable;
   files = {{"BOOT.ELF", false}, {"other.txt", false}, {"CONFIG.INI", false}};
+  if (path == "usb0:/") files.push_back({"GAME.ISO", false});
   if (path == "mc1:/") files.push_back({"PROFILE", true});
   return Read::Ok;
 }
@@ -352,7 +353,8 @@ void formats() {
   for (auto code : {"en", "de", "fr", "pl", "pt", "es"}) {
     auto lang = Config::parse(languageData(code));
     for (const auto &line : Config::parse(languageData("en")).lines) {
-      if (starts(line.key, "arg_presets.") || starts(line.key, "path_picker.")) {
+      if (starts(line.key, "arg_presets.") || starts(line.key, "path_picker.") ||
+          starts(line.key, "nhddl.") || starts(line.key, "net.")) {
         const auto text = lang.get(line.key);
         assert(!text.empty() && (text.find("%s") != string::npos) == (line.value.find("%s") != string::npos));
       }
@@ -375,12 +377,14 @@ void organizedFiles() {
   string settings(std::istreambuf_iterator<char>{file}, {});
   auto bundled = Config::parse(settings);
   assert(bundled.organized() == settings);
+  assert(settings.find("# [Global]") != string::npos);
   assert(settings.find("video_mode_delay") == string::npos);
 
   auto check = [](App app, const string &input, const Strings &expected) {
     auto cfg = Config::parse(input, app);
     assert(cfg.serialize() == input);
     auto saved = cfg.organized();
+    assert(saved.find("# [") != string::npos && saved.front() != '[' && saved.find("\n[") == string::npos);
     assert(Config::parse(saved, app).organized() == saved);
     size_t pos = 0;
     for (const auto &key : expected) {
@@ -421,7 +425,7 @@ void organizedFiles() {
     check(app, "name_OSDSYS_ITEM_10=X\r\npath1_OSDSYS_ITEM_10=dvd\r\npath2_OSDSYS_ITEM_1=b\r\narg_OSDSYS_ITEM_1=foo=bar\r\n"
           "OSDSYS_menu_x=320\r\nname_OSDSYS_ITEM_1=Game\r\npath1_OSDSYS_ITEM_1=a\r\n"
           "OSDSYS_video_mode=PAL\r\nOSDSYS_video_mode=NTSC\r\n",
-          {"# [Global]\r\n", "mode=PAL", "mode=NTSC", "# [Custom menu]", "# [Menu entries]",
+          {"# [Global]\r\n", "mode=PAL\r\n", "mode=NTSC\r\n", "# [Custom menu]\r\n", "OSDSYS_menu_x=320\r\n", "# [Menu entries]\r\n",
            "ITEM_1=Game", "path1_", "path2_", "arg_OSDSYS_ITEM_1=foo=bar", "ITEM_10=X"});
     auto cfg = Config::parse("name_OSDSYS_ITEM_1=One\npath1_OSDSYS_ITEM_1=a\n"
                              "# path1_OSDSYS_ITEM_1=alt\n# name_OSDSYS_ITEM_2=Two\npath1_OSDSYS_ITEM_2=b\n", app);
@@ -463,6 +467,7 @@ void organizedFiles() {
   for (int i = 0; i <= int(App::GSM); ++i) {
     auto app = App(i);
     auto data = Config::defaults(app).organized();
+    assert(data.find('\0') == string::npos && (data.empty() || starts(data, "# [")));
     assert(Config::parse(data, app).organized() == data);
   }
 }
@@ -588,6 +593,57 @@ void recovery() {
   assert(d.open(App::PS2BBL, file) == Read::Ok);
   d.config.set("unknown", string(128 * 1024, 'x'));
   assert(!d.save().empty() && disk[file] == "VIDEO_MODE=PAL\n" && disk.size() == 1);
+}
+
+void configFileEndings() {
+  disk.clear();
+  const string file = "xfrom:/osdmenu/OSDMBR.CNF";
+  Document doc;
+  const string sample = "boot_auto = $XOSD\n#----------------------------------\n"
+                        "boot_square = xfrom:/apps/nhddl.elf\nboot_square_arg1 = -mode=udpfs\n"
+                        "boot_square_arg2 = -mode=mmce\nboot_square_arg3 = -ip=192.168.1.6\n"
+                        "osd_screentype = \nosd_language = ";
+  const string padded = sample + string(31, '\0');
+  disk[file] = padded;
+  const int before = writes;
+  assert(doc.open(App::MBR, file) == Read::Ok && !doc.changed());
+  assert(doc.config.serialize() == sample && doc.config.get("osd_language", "missing").empty());
+  assert(doc.save().empty() && writes == before && disk.at(file) == padded);
+  auto square = doc.config.entries(App::MBR, {Group::Launch, "square"}).front();
+  assert(square.args.size() == 3 && square.args[2].text == "-ip=192.168.1.6");
+  doc.config.set("osd_language", "1");
+  disk[file].pop_back();
+  assert(!doc.save().empty() && writes == before); // Detect even a padding-only change.
+  disk[file] = padded;
+  failWrite = file;
+  assert(!doc.save().empty() && disk.at(file) == padded); // Roll back exact original bytes.
+  assert(doc.save().empty() && !doc.changed());
+  assert(disk.at(file) == "# [Global]\nosd_screentype = \nosd_language = 1\n\n# [Auto boot]\n"
+                          "boot_auto = $XOSD\n\n# [Launch keys]\n" +
+                          sample.substr(sample.find('#'), sample.find("\nosd_screentype") - sample.find('#')));
+  assert(doc.config.organized() == disk.at(file));
+  assert(doc.config.entries(App::MBR, {Group::Launch, "square"}).front() == square);
+
+  for (int i = 0; i <= int(App::GSM); ++i) {
+    for (const string &eol : Strings{"\r\n", "\n", "\r"}) {
+      for (const string &last : Strings{"", eol}) {
+        disk[file] = "one=1" + eol + "two=2" + last + string(3, '\0');
+        assert(doc.open(App(i), file) == Read::Ok && !doc.changed());
+        doc.config.set("two", "3");
+        doc.config.set("three", "4");
+        assert(doc.save().empty() && !doc.changed());
+        assert(disk.at(file) == "# [Other]" + eol + "one=1" + eol + "two=3" + eol + "three = 4" + last);
+        assert(doc.config.organized() == disk.at(file));
+      }
+    }
+  }
+  disk[file] = "boot_start=second\r\nboot_auto=first\n";
+  assert(doc.open(App::MBR, file) == Read::Ok);
+  doc.config.set("boot_auto", "new");
+  assert(doc.save().empty() && disk.at(file) == "# [Auto boot]\r\nboot_auto=new\r\n\r\n# [Launch keys]\r\nboot_start=second\n");
+  assert(doc.config.organized() == disk.at(file));
+  disk[file] = sample + string(1, '\0') + "more=1\n" + string(3, '\0');
+  assert(doc.open(App::MBR, file) == Read::Error);
 }
 
 void storage() {
@@ -1513,6 +1569,14 @@ void pathLists() {
     assert(rows[2].title == "(empty)" && rows[2].value == "(0 args)");
     assert(rows[3].title == "(not set)" && rows[3].value == "(1 arg)");
     assert(first(Page::SlotOptions).rows[1].title == "Arguments: 2");
+    const auto &pathRow = first(Page::SlotOptions).rows[0];
+    assert(pathRow.help == "Args: one two" && dimParts(pathRow) == Strings{"two"});
+    assert(edit(app, slots, {Up, OK, OK, Down, Down, Down, OK, Back, Back, Back, Back}) == slots);
+    const auto &disabledPath = first(Page::SlotOptions).rows[0];
+    assert(disabledPath.help == "Args: skip" && dimParts(disabledPath) == Strings{"Args: skip"});
+    assert(edit(app, slots, {Down, OK, Down, Down, OK, Back, Back, Back}) == slots);
+    const auto &autoPath = first(Page::SlotOptions).rows[0];
+    assert(autoPath.help == "Args: -dev9=NICHDD skip -titleid=SCPN_601.60" && dimParts(autoPath) == Strings{"skip"});
     // E2 exists in the file even though its path is blank. It gets the
     // same two-row editor as a populated slot, and remains E2 on save.
     auto filled = edit(app, data, {Up, OK, OK, Down, Down, OK, OK, Down, OK, OK, Back,
@@ -1525,7 +1589,7 @@ void pathLists() {
     assert(filledConfig.get("ARG_TRIANGLE_E2") == "-appid" && filledConfig.get("ARG_TRIANGLE_E3") == "orphan");
     assert(std::any_of(views.begin(), views.end(), [](const View &v) {
       return v.page == Page::SlotOptions && v.rows[0].title == "Path: mc0:/BOOT.ELF" &&
-             v.rows[1].title == "Arguments: 1" && v.hints.start == "Save";
+             v.rows[0].help == "Args: -appid" && v.rows[1].title == "Arguments: 1" && v.hints.start == "Save";
     }));
     // Inserting from Actions opens the new path's editor after choosing the ELF.
     auto inserted = edit(app, "LK_TRIANGLE_E1=first\n", {Up, OK, OK, Down, Square, OK,
@@ -2088,6 +2152,123 @@ void browserPreset() {
   }
 }
 
+void networkEditor() {
+  const string launcher = locations(App::HOSD, "mc0:/", true, true).front();
+  const string root = "mmce0:/APPS/";
+  const string ip = root + "ipconfig.cnf", smb = root + "smb.cnf", nfs = root + "nfs.cnf";
+  const string dat = "mc0:/SYS-CONF/IPCONFIG.DAT";
+  const string base = "name_OSDSYS_ITEM_1=Games\npath1_OSDSYS_ITEM_1=" + root + "NHDDL.ELF\n";
+  auto run = [&](const string &device, std::initializer_list<Key> script) {
+    const string config = base + "arg_OSDSYS_ITEM_1=-device=" + device + "\n";
+    disk[launcher] = config;
+    views.clear();
+    openTarget(App::HOSD);
+    presses.insert(presses.end(), {Up, OK, OK, Up, OK, OK, OK});
+    presses.insert(presses.end(), script);
+    presses.insert(presses.end(), {Back, Back, Back, Back, Back});
+    exitFromMain();
+    UI({"mc0:/", true, true}).run();
+    assert(presses.empty() && disk.at(launcher) == config);
+  };
+  disk.clear();
+  cards[1] = false;
+  disk[ip] = "# PS2\r\nip = 1.1.1.2 # static\r\n#gw=1.1.1.1\r\nother=keep\r\n";
+  run("udpfs", {OK, OK, Square, OK, Start, Start});
+  assert(disk[ip] == "# PS2\r\nip = 1.1.1.1 # static\r\n#gw=1.1.1.1\r\nother=keep\r\n");
+  auto list = std::find_if(views.begin(), views.end(), [](const View &v) { return v.page == Page::NetworkFiles; });
+  assert(list != views.end() && list->rows.size() == 2 && list->rows[0].title == "ipconfig.cnf");
+  assert(list->rows[0].value == "(exists)" && list->rows[1].title == dat && list->rows[1].value == "(doesn't exist)");
+  assert(list->rows[0].help == "IP: 1.1.1.2, Subnet mask: (not set), Gateway: (not set)");
+  assert(list->rows[0].dimHelp.size() == 2 && list->rows[1].dimHelp.size() == 3);
+  auto lastPicker = []() -> const Rows & {
+    auto it = std::find_if(views.rbegin(), views.rend(), [](const View &v) { return v.page == Page::NetworkFiles; });
+    assert(it != views.rend());
+    return it->rows;
+  };
+  assert(lastPicker()[0].help == "IP: 1.1.1.1, Subnet mask: (not set), Gateway: (not set)");
+  disk[dat] = "10.0.0.2 255.255.255.0 10.0.0.1\r\nkeep\r\n";
+  run("smb", {Down, Down, OK, OK, Square, Right, Right, OK, Start, Back, OK});
+  assert(disk[dat] == "10.0.0.3 255.255.255.0 10.0.0.1\r\nkeep\r\n");
+  assert(lastPicker().size() == 3 && lastPicker()[0].title == "smb.cnf" &&
+         lastPicker()[1].title == "ipconfig.cnf" && lastPicker()[2].title == dat);
+  assert(lastPicker()[2].help == "IP: 10.0.0.3, Subnet mask: 255.255.255.0, Gateway: 10.0.0.1");
+  disk[dat] = "10.0.0.2 255.255.255.0 10.0.0.1" + string(2, '\0');
+  run("nfs", {Down, Down, OK, OK, Square, Right, Right, OK, Start, Start});
+  assert(disk[dat] == "10.0.0.3 255.255.255.0 10.0.0.1" + string(2, '\0'));
+  // Empty and DHCP addresses are valid only in the CNF. Reject them in the
+  // card editor immediately, leaving its original address and padding intact.
+  const string staticDat = disk.at(dat);
+  int before = writes;
+  run("udpfs", {Down, OK, OK, Square, Square, Square, Square, Square, Square, Square, Square, Start, Back});
+  auto rejected = [] {
+    return std::any_of(views.begin(), views.end(), [](const View &v) {
+      return v.page == Page::Notice && v.title == "Invalid selection";
+    });
+  };
+  assert(rejected() && writes == before);
+  run("smb", {Down, Down, OK, OK, Square, Square, Square, Square, Square, Square, Square, Square,
+              Down, Down, Right, Right, OK, Right, Right, Right, OK, Down, Left, Left, OK,
+              Up, Up, Right, Right, Right, Right, Right, Right, OK, Start, Back});
+  assert(rejected() && writes == before && disk.at(dat) == staticDat);
+  disk[ip] = "ip=1.1.1.1\n";
+  run("nfs", {Down, OK, OK, Square, Square, Square, Square, Square, Square, Square, Start, Start});
+  assert(disk.at(ip) == "ip=\n");
+  run("udpfs", {OK, OK, Down, Down, Right, Right, OK, Right, Right, Right, OK, Down, Left, Left, OK,
+                Up, Up, Right, Right, Right, Right, Right, Right, OK, Start, Start});
+  assert(disk.at(ip) == "ip=dhcp\n" && disk.at(dat) == staticDat);
+  disk[smb] = "srv=10.0.0.3\nuser=guest\npass=secret\nshare=PS2\n";
+  run("smb", {OK, Down, Down, OK, OK, Start, Start});
+  assert(disk[smb] == "srv=10.0.0.3\nuser=guest\npass=secret1\nshare=PS2\n");
+  assert(lastPicker()[0].help == "Server IP address: 10.0.0.3, Username: guest, Share name: PS2");
+  assert(lastPicker()[1].help == "IP: dhcp, Subnet mask: (not set), Gateway: (not set)");
+  for (const auto &view : views) {
+    assert(view.subtitle.find("secret") == string::npos);
+    for (const auto &r : view.rows)
+      assert(r.value.find("secret") == string::npos && r.help.find("secret") == string::npos);
+  }
+  cards[1] = true;
+  disk["mc1:/SYS-CONF/IPCONFIG.DAT"] = "192.168.1.10 255.255.255.0 192.168.1.1";
+  disk[nfs] = "srv=10.0.0.2\nexport=/srv/ps2\n#uid=0\n";
+  run("nfs", {OK, Down, Down, OK, OK, Start, Start});
+  assert(disk[nfs] == "srv=10.0.0.2\nexport=/srv/ps2\n#uid=0\nuid=1\n");
+  assert(lastPicker().size() == 4 && lastPicker()[0].title == "nfs.cnf" && lastPicker()[1].title == "ipconfig.cnf" &&
+         lastPicker()[2].title == dat && lastPicker()[3].title == "mc1:/SYS-CONF/IPCONFIG.DAT");
+  assert(lastPicker()[0].help == "Server IP address: 10.0.0.2, Export path: /srv/ps2, User ID: 1, Group ID: (not set)");
+  assert(lastPicker()[3].help == "IP: 192.168.1.10, Subnet mask: 255.255.255.0, Gateway: 192.168.1.1");
+  disk.erase(ip);
+  run("nfs", {Down, OK, OK, OK, Start, Back}); // Invalid IP, no file created.
+  assert(!disk.count(ip));
+  run("smb", {Down, OK, OK, OK, Up, Up, Right, Right, Right, Right, OK, Down, Down, OK,
+              Up, Up, OK, Down, Down, OK, Up, Up, OK, Down, Down, OK, Start, Back, Triangle});
+  assert(!disk.count(ip));
+  run("smb", {Down, OK, OK, OK, Up, Up, Right, Right, Right, Right, OK, Down, Down, OK,
+              Up, Up, OK, Down, Down, OK, Up, Up, OK, Down, Down, OK, Start, Start});
+  assert(disk.at(ip) == "ip=1.1.1.1\n");
+  // Open network settings immediately when adding SMB. Cancel out of the
+  // file list and save the new argument independently.
+  const auto updated = edit(App::HOSD, base, {Up, OK, OK, Up, OK, Down, Down, Down, Down, Down, Down,
+                                             Down, Down, Down, OK, OK, Back, Select, Back, Start, Back});
+  assert(Config::parse(updated).get("arg_OSDSYS_ITEM_1") == "-device=smb");
+  bool checkedShare = false, checkedConflict = false;
+  for (const auto &view : views) {
+    if (view.page == Page::NetworkFiles) checkedShare = view.rows.front().title == "smb.cnf";
+    if (view.page == Page::ArgumentPicker)
+      for (const auto &row : view.rows)
+        if (row.title == "-device=nfs (incompatible)") checkedConflict = row.disabled;
+  }
+  assert(checkedShare && checkedConflict);
+  const ArgumentProfile profile({root + "NHDDL.ELF"});
+  Values devices = {{"-device=smb"}, {"-device=usb"}, {"-video=480p"}};
+  assert(profile.conflicts(devices, "-device=nfs"));
+  assert(profile.conflicts(devices, "-device=usb"));
+  assert(profile.conflicts(devices, "-video=720p"));
+  devices[0].text = "-device=nfs";
+  assert(profile.conflicts(devices, "-device=smb"));
+  assert(!profile.conflicts(devices, "-device=udpfs"));
+  devices[0].off = true;
+  assert(!profile.conflicts(devices, "-device=smb"));
+}
+
 void argumentExamples() {
   auto row = [](Page page, const string &title) -> const Row & {
     for (const auto &view : views)
@@ -2106,20 +2287,59 @@ void argumentExamples() {
   for (const auto &view : views)
     if (view.page == Page::ArgumentPicker)
       for (const auto &r : view.rows)
-        assert(!starts(r.title, "-mode=") && !starts(r.title, "-video=") && r.title != "-patinfo" && r.title != "-cdboot");
+        assert(!starts(r.title, "-device=") && !starts(r.title, "-video=") && !starts(r.title, "-lang=") &&
+               r.title != "-patinfo" && r.title != "-cdboot");
 
-  // Type 1.1.1.1 into the empty keyboard. The example must never become input.
   saved = edit(App::HOSD, item + "path2_OSDSYS_ITEM_1=mass:/NHDDL.ELF\n",
-                               {Up, OK, OK, Up, OK, Up, Up, Up, Up, Up, Up, OK, OK,
-                                Up, Up, Right, Right, Right, Right, OK, Down, Down, OK,
-                                Up, Up, OK, Down, Down, OK, Up, Up, OK, Down, Down, OK, Start, Start, Back});
-  assert(Config::parse(saved).get("arg_OSDSYS_ITEM_1") == "-udpfs_ip=1.1.1.1");
-  assert(saved.find("-mode=udpfs") < saved.find("-udpfs_ip="));
-  assert(row(Page::ArgumentPicker, "-mode=usb").help.find("USB") != string::npos);
-  assert(row(Page::ArgumentPicker, "-udpfs_ip=XXX.XXX.XXX.XXX").help == row(Page::Arguments, "-udpfs_ip=1.1.1.1").help);
-  assert(row(Page::ArgumentPicker, "-udpbd_ip=XXX.XXX.XXX.XXX").help.find("-mode=udpbd") != string::npos);
-  const auto withoutPair = edit(App::HOSD, saved, {Up, OK, OK, Up, OK, Down, Square, Up, OK, Start, Back});
-  assert(withoutPair.find("udpfs") == string::npos);
+               {Up, OK, OK, Up, OK, Down, Down, Down, Down, Down, Down, Down, Down, OK, Back, Start, Back});
+  assert(Config::parse(saved).get("arg_OSDSYS_ITEM_1") == "-device=udpfs");
+  assert(saved.find("_ip=") == string::npos);
+  assert(row(Page::ArgumentPicker, "-device=usb").help.find("USB") != string::npos);
+  assert(row(Page::ArgumentPicker, "-device=udpfs").help == row(Page::Arguments, "-device=udpfs").help);
+  for (const auto &view : views) {
+    if (view.page != Page::ArgumentPicker) continue;
+    int count = 0;
+    for (const auto &r : view.rows) {
+      if (r.title == "Launcher options") break;
+      if (r.disabled || r.title.front() != '-') continue;
+      assert(!r.help.empty() && !starts(r.help, "nhddl.") && !starts(r.help, "-"));
+      assert(!starts(r.title, "-mode=") && r.title.find("_ip=") == string::npos);
+      ++count;
+    }
+    assert(count == 24);
+    break;
+  }
+  assert(row(Page::ArgumentPicker, "-device=dvr").help.find("PSX") != string::npos);
+
+  const string mixedCase = "name_OSDSYS_ITEM_1=Games\npath1_OSDSYS_ITEM_1=usb0:/NhDdL.ElF\n";
+  saved = edit(App::HOSD, mixedCase, {Up, OK, OK, Up, OK, Up, Up, Up, Up, Up, Up, Up, Up, Up, Up,
+                                     OK, Back, OK, OK, Start, Back});
+  assert(Config::parse(saved).get("arg_OSDSYS_ITEM_1") == "-lang=en");
+  assert(row(Page::ArgumentPicker, "-lang=").help == row(Page::Arguments, "-lang=en").help);
+  auto language = std::find_if(views.begin(), views.end(), [](const View &v) {
+    return v.title == "Select language" && v.subtitle == "NHDDL";
+  });
+  assert(language != views.end() && language->rows.size() == languages.size());
+  assert(language->rows.front().title == "English" && language->rows.front().value == "-lang=en");
+  assert(language->rows[1].title == "Deutsch" && language->rows[1].value == "-lang=de");
+  saved = edit(App::HOSD, saved, {Up, OK, OK, Up, OK, OK, Down, OK, Start, Back});
+  assert(Config::parse(saved).get("arg_OSDSYS_ITEM_1") == "-lang=de");
+  saved = edit(App::HOSD, saved, {Up, OK, OK, Up, OK, OK, Up, OK, Start, Back});
+  assert(Config::parse(saved).get("arg_OSDSYS_ITEM_1") == "-lang=en");
+  const string custom = mixedCase + "arg_OSDSYS_ITEM_1=-lang=it\n";
+  assert(edit(App::OSD, custom, {Up, OK, OK, Up, OK, OK, OK, Back, Back, Back, Back}) == custom);
+
+  const string nhddl = item + "path2_OSDSYS_ITEM_1=mmce0:/NHDDL.ELF\n";
+  saved = edit(App::HOSD, nhddl, {Up, OK, OK, Up, OK, Down, Down, Down, Down, Down, Down,
+                                 Down, Down, Down, Down, Down, OK, Down, Down, OK, Start, Back});
+  assert(Config::parse(saved).get("arg_OSDSYS_ITEM_1") == "-probe_delay=5");
+  assert(row(Page::ArgumentPicker, "-probe_delay=N").help == row(Page::Arguments, "-probe_delay=5").help);
+  saved = edit(App::HOSD, nhddl, {Up, OK, OK, Up, OK, Up, Up, Up, Up, Up, Up, Up, Up, Up,
+                                 OK, Down, OK, OK, Start, Back});
+  assert(Config::parse(saved).get("arg_OSDSYS_ITEM_1") == "-neutrino=mc0:/BOOT.ELF");
+  saved = edit(App::HOSD, nhddl, {Up, OK, OK, Up, OK, Up, Up, Up, Up, Up, Up, Up, Up,
+                                 OK, Down, Down, Down, Down, Down, OK, OK, Start, Back});
+  assert(Config::parse(saved).get("arg_OSDSYS_ITEM_1") == "-dvd=usb0:/GAME.ISO");
 
   saved = edit(App::MBR, "boot_auto=cdrom\n", {Up, OK, OK, Down, OK, Down, Down, Down, Down, OK,
                                               Down, OK, OK, Back, Start, Back});
@@ -2142,18 +2362,40 @@ void launchRules() {
   const string item = "name_OSDSYS_ITEM_1=App\npath1_OSDSYS_ITEM_1=mass:/NHDDL.ELF\n";
   auto saved = edit(App::OSD, item + "arg_OSDSYS_ITEM_1=-video=pal\n# arg_OSDSYS_ITEM_1=-dev9=NIC\n",
                     {Up, OK, OK, Up, OK, Select, Down, OK, Start, Back});
-  assert(Config::parse(saved).get("arg_OSDSYS_ITEM_1") == "-mode=usb");
+  assert(Config::parse(saved).get("arg_OSDSYS_ITEM_1") == "-device=usb");
   int blocked = 0;
-  for (const auto &r : picker().rows) if (r.disabled) {
+  for (const auto &r : picker().rows) if (r.disabled && starts(r.title, "-")) {
     assert(r.title.find("(in use)") != string::npos);
     ++blocked;
   }
-  assert(blocked == 5);
+  assert(blocked == 7);
+  const ArgumentProfile nhddl({"mc0:/other.elf", "usb0:/apps/NhDdL.ElF"});
+  Values video = {{"-video=720p"}};
+  assert(nhddl.conflicts(video, "-widescreen"));
+  assert(!nhddl.conflicts(video, "-widescreen", &video[0]));
+  assert(!ArgumentProfile({"mc0:/other.elf"}).conflicts(video, "-widescreen"));
+  video[0].off = true;
+  assert(!nhddl.conflicts(video, "-widescreen"));
+  video[0] = {"-video=480p"};
+  assert(!nhddl.conflicts(video, "-widescreen"));
+  video[0] = {"-widescreen"};
+  assert(nhddl.conflicts(video, "-video=720p") && !nhddl.conflicts(video, "-video=576p"));
+
+  const auto hd = item + "arg_OSDSYS_ITEM_1=-video=720p\n";
+  assert(edit(App::OSD, hd, {Up, OK, OK, Up, OK, Select, Back, Back, Back, Back, Back}) == hd);
+  assert(std::any_of(picker().rows.begin(), picker().rows.end(), [](const Row &row) {
+    return starts(row.title, "-widescreen") && row.disabled;
+  }));
+  const auto disabled = hd + "# arg_OSDSYS_ITEM_1=-widescreen\n";
+  assert(edit(App::OSD, disabled, {Up, OK, OK, Up, OK, Down, Triangle, Back, Back, Back, Back}) == disabled);
+  assert(std::any_of(views.begin(), views.end(), [](const View &v) { return v.page == Page::Notice; }));
   saved = edit(App::PS2BBL, "LK_TRIANGLE_E1=mass:/NHDDL.ELF\nARG_TRIANGLE_E1=-udpbd_ip=10.0.0.1\n",
-               {Up, OK, OK, Down, OK, Down, OK, Select, Down, Down, Down, Down, Down,
-                Down, Down, Down, Down, Down, OK, Start, Back});
-  auto paired = Config::parse(saved, App::PS2BBL).entries(App::PS2BBL, {Group::Launch, "TRIANGLE"}).front().slots[0].args;
-  assert(paired.size() == 2 && paired[0].text == "-udpbd_ip=10.0.0.1" && paired[1].text == "-mode=udpbd");
+               {Up, OK, OK, Down, OK, Down, OK, Select, Down, Down, OK, Start, Back});
+  auto args = Config::parse(saved, App::PS2BBL).entries(App::PS2BBL, {Group::Launch, "TRIANGLE"}).front().slots[0].args;
+  assert(args.size() == 2 && args[0].text == "-udpbd_ip=10.0.0.1" && args[1].text == "-device=mx4sio");
+  saved = edit(App::OSD, item + "arg_OSDSYS_ITEM_1=-mode=udpfs\narg_OSDSYS_ITEM_1=-udpfs_ip=1.2.3.4\n",
+               {Up, OK, OK, Up, OK, Square, Up, OK, Start, Back});
+  assert(saved.find("-mode=udpfs") == string::npos && saved.find("-udpfs_ip=1.2.3.4") != string::npos);
   edit(App::PSX, "LK_TRIANGLE_E1=mc0:/DKWDRV.ELF\n",
        {Up, OK, OK, Down, OK, Down, OK, Back, Back, Back, Back, Back});
   assert(picker().rows.size() == 2 && picker().rows.back().title == "-cdboot");
@@ -2391,6 +2633,7 @@ int main() {
   r3::organizedFiles();
   r3::storage();
   r3::recovery();
+  r3::configFileEndings();
   r3::pathlessNames();
   r3::editorSaves();
   r3::interface();
@@ -2417,6 +2660,7 @@ int main() {
   r3::dvdPaths();
   r3::browserPreset();
   r3::argumentExamples();
+  r3::networkEditor();
   r3::launchRules();
   r3::pathPicker();
   r3::entryActions();

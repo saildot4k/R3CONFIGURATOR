@@ -36,7 +36,7 @@ const OsdBootPreset *bootPreset(App app, const string &path, const Values &args)
 }
 
 // Only the token is written to the configuration. Examples belong to the picker.
-enum class Preset { Gsm, Dev9, Patinfo, GameId, PsxMode, NoFlags, Disc, Nhddl, Dkwdrv };
+enum class Preset { Gsm, Dev9, Patinfo, GameId, PsxMode, NoFlags, Disc, Devices, Timing, Video, Launch, Dkwdrv };
 struct Argument {
   Preset group;
   const char *token;
@@ -61,19 +61,30 @@ constexpr Argument presets[] = {
   {Preset::Disc, "-ps1fast", "cdrom_options.ps1fast.desc"},
   {Preset::Disc, "-ps1smooth", "cdrom_options.ps1smooth.desc"},
   {Preset::Disc, "-ps1vneg", "cdrom_options.ps1vneg.desc"},
-  {Preset::Nhddl, "-video=ntsc", "arg_presets.video", "", "NTSC"},
-  {Preset::Nhddl, "-video=pal", "arg_presets.video", "", "PAL"},
-  {Preset::Nhddl, "-video=480p", "arg_presets.video_480p"},
-  {Preset::Nhddl, "-mode=usb", "arg_presets.mode", "", "USB"},
-  {Preset::Nhddl, "-mode=mx4sio", "arg_presets.mode", "", "MX4SIO"},
-  {Preset::Nhddl, "-mode=mmce", "arg_presets.mode", "", "MMCE"},
-  {Preset::Nhddl, "-mode=ilink", "arg_presets.mode", "", "iLink"},
-  {Preset::Nhddl, "-mode=ata", "arg_presets.mode", "", "ATA"},
-  {Preset::Nhddl, "-mode=hdl", "arg_presets.mode", "", "HDL"},
-  {Preset::Nhddl, "-mode=udpbd", "arg_presets.mode_udpbd"},
-  {Preset::Nhddl, "-udpbd_ip=", "arg_presets.udpbd_ip", "XXX.XXX.XXX.XXX"},
-  {Preset::Nhddl, "-mode=udpfs", "arg_presets.mode_udpfs"},
-  {Preset::Nhddl, "-udpfs_ip=", "arg_presets.udpfs_ip", "XXX.XXX.XXX.XXX"},
+  {Preset::Devices, "-device=usb", "nhddl.scan", "", "USB"},
+  {Preset::Devices, "-device=mx4sio", "nhddl.scan", "", "MX4SIO"},
+  {Preset::Devices, "-device=mmce", "nhddl.scan", "", "MMCE"},
+  {Preset::Devices, "-device=ilink", "nhddl.scan", "", "iLink"},
+  {Preset::Devices, "-device=ata", "nhddl.scan", "", "ATA (exFAT)"},
+  {Preset::Devices, "-device=hdl", "nhddl.hdl"},
+  {Preset::Devices, "-device=dvr", "nhddl.dvr"},
+  {Preset::Devices, "-device=udpfs", "nhddl.udpfs"},
+  {Preset::Devices, "-device=smb", "nhddl.smb"},
+  {Preset::Devices, "-device=nfs", "nhddl.nfs"},
+  {Preset::Timing, "-probe_delay=", "nhddl.probe", "N"},
+  {Preset::Timing, "-autolaunch=", "nhddl.autolaunch", "N"},
+  {Preset::Video, "-video=480i", "arg_presets.video", "", "480i (NTSC)"},
+  {Preset::Video, "-video=576i", "arg_presets.video", "", "576i (PAL)"},
+  {Preset::Video, "-video=480p", "arg_presets.video", "", "480p"},
+  {Preset::Video, "-video=576p", "arg_presets.video", "", "576p"},
+  {Preset::Video, "-video=720p", "nhddl.hd"},
+  {Preset::Video, "-widescreen", "nhddl.widescreen"},
+  {Preset::Video, "-folder_view", "nhddl.folder"},
+  {Preset::Video, "-lang=", "nhddl.language"},
+  {Preset::Launch, "-neutrino=", "nhddl.neutrino", "<path>"},
+  {Preset::Launch, "-dvd=", "nhddl.dvd", "<path>"},
+  {Preset::Launch, "-noinit", "nhddl.noinit"},
+  {Preset::Launch, "-reset", "nhddl.reset"},
   {Preset::Dkwdrv, "-cdboot", "arg_presets.cdboot"},
 };
 
@@ -86,20 +97,12 @@ bool apaPath(const string &p) {
          (p[sep] == '/' || p.compare(sep, 5, ":pfs:") == 0 || p.substr(sep) == ":patinfo");
 }
 
-// Several modes can coexist. Other preset families share one slot per key.
+// Several devices can coexist. Other preset families share one slot per key.
 string argumentKey(const string &text) {
   auto eq = text.find('=');
   string key = lower(trim(text.substr(0, eq)));
-  if (key == "-mode" && eq != string::npos) key += "=" + lower(trim(text.substr(eq + 1)));
+  if (key == "-device" && eq != string::npos) key += "=" + lower(trim(text.substr(eq + 1)));
   return key;
-}
-
-string companion(const string &key) {
-  if (key == "-mode=udpbd") return "-udpbd_ip";
-  if (key == "-udpbd_ip") return "-mode=udpbd";
-  if (key == "-mode=udpfs") return "-udpfs_ip";
-  if (key == "-udpfs_ip") return "-mode=udpfs";
-  return {};
 }
 
 } // namespace
@@ -111,21 +114,33 @@ ArgumentProfile::ArgumentProfile(const Strings &paths) {
     if (p.empty()) continue;
     any = true;
     dkwdrv |= ends(p, "dkwdrv.elf");
-    nhddl |= ends(p, "nhddl.elf");
+    if (ends(p, "nhddl.elf")) nhddlPaths.push_back(trim(value));
     disc |= p == "cdrom" || p == "$cdvd" || p == "$cdvd_no_ps2logo";
     allApa &= apaPath(p);
   }
   patinfo = any && allApa;
-  if (dkwdrv) nhddl = false;
+  nhddl = !dkwdrv && !nhddlPaths.empty();
 }
 
-int ArgumentProfile::pairedIndex(const Values &args, int selected) const {
-  if (!nhddl) return -1;
-  const auto other = companion(argumentKey(args[selected].text));
-  if (!other.empty())
-    for (int i = int(args.size()) - 1; i >= 0; --i)
-      if (argumentKey(args[i].text) == other) return i;
-  return -1;
+bool ArgumentProfile::network(const string &arg) const {
+  return nhddl && (arg == "-device=udpfs" || arg == "-device=smb" || arg == "-device=nfs");
+}
+
+bool ArgumentProfile::conflicts(const Values &args, const string &value, const Value *editing) const {
+  if (!nhddl) return false;
+  const string key = argumentKey(value);
+  if (!starts(key, "-device=") && key != "-video" && key != "-widescreen") return false;
+  const bool forcesWidescreen = key == "-video" && lower(trim(value)) == "-video=720p";
+  for (const auto &arg : args) {
+    if (&arg == editing || arg.off) continue;
+    const string other = argumentKey(arg.text);
+    // NHDDL forces 16:9 at 720p, regardless of the order of the arguments.
+    if ((key == "-widescreen" && lower(trim(arg.text)) == "-video=720p") ||
+        (forcesWidescreen && other == "-widescreen")) return true;
+    if (key == other || (key == "-device=smb" && other == "-device=nfs") ||
+                        (key == "-device=nfs" && other == "-device=smb")) return true;
+  }
+  return false;
 }
 
 string UI::deviceLabel(const string &path) const {
@@ -229,7 +244,7 @@ Strings UI::pathDevices() const {
   return roots;
 }
 
-Input UI::browse(const string &extension, const string &root) {
+Input UI::browse(const string &extension, const string &root, bool literal) {
   struct Folder { string path; int selected = 0; };
   vector<Folder> stack{{root}};
   const bool ini = extension == ".ini";
@@ -237,7 +252,7 @@ Input UI::browse(const string &extension, const string &root) {
   while (!saving && !stack.empty()) {
     auto &[dir, selected] = stack.back();
     const bool partitions = starts(dir, "hdd") && dir.back() == ':';
-    const bool patinfo = partitions && elf && !freeBoot(app);
+    const bool patinfo = partitions && elf && !literal && !freeBoot(app);
     const bool canCreate = ini && !partitions;
     Rows rows;
     vector<File> files;
@@ -279,7 +294,7 @@ Input UI::browse(const string &extension, const string &root) {
       stack.push_back({std::move(full)});
       continue;
     }
-    if (ini) return full;
+    if (ini || literal) return full;
     if (freeBoot(app) && starts(full, "usb")) return "mass" + full.substr(4);
     auto colon = full.find(':');
     if ((starts(full, "mc") || starts(full, "mmce") || starts(full, "usb")) &&
@@ -374,27 +389,85 @@ string UI::argumentHelp(const string &value) const {
   return value;
 }
 
-Values UI::argument(const string &launchPath, const ArgumentProfile &profile, const Values &args) {
+Input UI::nhddlParameter(const string &token, const string &current) {
+  if (token == "-lang=") {
+    // Reuse the localized names, retaining codes from custom NHDDL builds.
+    Strings codes = languages;
+    if (!current.empty() && std::find(codes.begin(), codes.end(), current) == codes.end())
+      codes.push_back(current);
+    int selected = 0;
+    Rows rows;
+    for (const auto &code : codes) {
+      if (code == current) selected = rows.size();
+      rows.emplace_back(choiceLabel("options_r3configurator.default_language", code),
+                        token + code, argumentHelp(token));
+    }
+    int i = pick(Page::Default, t("main.main_select_language"), std::move(rows), "NHDDL", selected);
+    if (i >= 0) return codes[i];
+    return {};
+  }
+  if (token == "-probe_delay=" || token == "-autolaunch=") {
+    const bool probe = token == "-probe_delay=";
+    const int choices[] = {0, 3, 5, 10, 15, probe ? 20 : 30};
+    int selected = 0;
+    Rows rows;
+    for (int n : choices) {
+      string value = std::to_string(n);
+      if (value == current) selected = rows.size();
+      rows.emplace_back(value + " " + t("common.seconds"), "", argumentHelp(token));
+    }
+    int i = pick(Page::Default, token + "N", std::move(rows), "", selected);
+    if (i >= 0) return std::to_string(choices[i]);
+    return {};
+  }
+
+  const auto roots = pathDevices();
+  Rows rows = {t("path_picker.enter_path_manually")};
+  for (const auto &root : roots) rows.emplace_back(deviceLabel(root), "", argumentHelp(token));
+  int selected = 0;
+  while (true) {
+    selected = pick(Page::PathPicker, t("path_picker.choose_device"), rows, token + current, selected);
+    if (selected < 0) return {};
+    Input file = selected == 0 ? input(token, current, 255 - token.size(), InputMode::Path)
+                               : browse(token == "-dvd=" ? ".iso" : ".elf", roots[selected - 1], true);
+    if (file && !file->empty()) return file;
+  }
+}
+
+Input UI::argument(const string &launchPath, const ArgumentProfile &profile, const Values &args) {
   Strings used;
   for (const auto &arg : args) used.push_back(argumentKey(arg.text));
   auto has = [&](const string &key) { return std::find(used.begin(), used.end(), key) != used.end(); };
   Rows rows = {{t("menu_entries.new_argument_prompt"), "", t("arg_presets.manual")}};
   vector<const char *> options;
-  auto add = [&](Preset group) {
+  auto add = [&](Preset group, const char *heading = nullptr) {
+    if (heading) {
+      rows.emplace_back(t(heading), "", "", true);
+      options.push_back(nullptr);
+    }
     for (const auto &preset : presets) {
       if (preset.group != group) continue;
+      if (!platform.psx && std::string_view(preset.token) == "-device=dvr") continue;
       options.push_back(preset.token);
       const bool taken = has(argumentKey(preset.token));
+      const bool blocked = !taken && profile.conflicts(args, preset.token);
       string title = string(preset.token) + preset.example;
-      if (taken) title += " (" + t("arg_presets.in_use") + ")";
-      rows.emplace_back(title, "", argumentHelp(preset.token), taken);
+      if (taken || blocked) title += " (" + t(taken ? "arg_presets.in_use" : "nhddl.incompatible") + ")";
+      rows.emplace_back(title, "", argumentHelp(preset.token), taken || blocked);
     }
   };
   if (profile.dkwdrv) add(Preset::Dkwdrv);
   else {
     if (profile.disc) add(Preset::Disc);
     if (!profile.disc || app == App::MBR) {
-      if (profile.nhddl) add(Preset::Nhddl);
+      if (profile.nhddl) {
+        add(Preset::Devices, "nhddl.devices");
+        add(Preset::Timing, "nhddl.timing");
+        add(Preset::Video, "nhddl.video");
+        add(Preset::Launch, "nhddl.launch");
+        rows.emplace_back(t("nhddl.loader"), "", "", true);
+        options.push_back(nullptr);
+      }
       if (app != App::MBR) add(Preset::GameId);
       add(Preset::Gsm);
       if (app == App::MBR) add(Preset::PsxMode);
@@ -413,29 +486,24 @@ Values UI::argument(const string &launchPath, const ArgumentProfile &profile, co
     if (sel == 0) {
       auto text = input(t("menu_entries.new_argument_prompt"));
       if (!text || text->empty()) continue;
-      return {{*text}};
+      if (profile.conflicts(args, *text)) {
+        notice(t("path_picker.invalid_selection_title"), t("nhddl.conflict"));
+        continue;
+      }
+      return text;
     }
+    if (picker.rows[sel].disabled) continue;
     string cmd = options[sel - 1];
-    // Picking either half of a network preset completes the pair without
-    // duplicating a mode or address already supplied by the user.
-    const string other = companion(argumentKey(cmd));
-    Values added;
-    if (!other.empty() && !has(other)) {
-      if (starts(cmd, "-mode=")) {
-        added.push_back({cmd});
-        cmd = other + "=";
-      } else added.push_back({other});
-    }
-    if (cmd.back() != '=') return {{cmd}};
+    if (cmd.back() != '=') return cmd;
     Input param;
     if (cmd == "-gsm=") param = gsm("");
     else if (cmd == "-dkwdrv=") {
       Values unused;
       param = path("", Group::Menu, unused);
-    } else param = input(cmd, "", cmd == "-titleid=" ? 11 : 15, cmd == "-titleid=" ? InputMode::Title : InputMode::Normal);
+    } else if (cmd == "-titleid=") param = input(cmd, "", 11, InputMode::Title);
+    else param = nhddlParameter(cmd);
     if (!param || param->empty()) continue;
-    added.push_back({cmd + *param});
-    return added;
+    return cmd + *param;
   }
 }
 

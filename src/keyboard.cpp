@@ -110,7 +110,10 @@ Input UI::input(const string &title, string value, int limit, InputMode mode) {
               label("cancel"), t("hint.left"), mode == InputMode::Glyphs ? t("text_input.glyphs_key_label") : "",
               t("hint.right")};
   View keyboard{title, std::move(value), {}, hints, Scene::Keyboard, -1, layout(layoutName, false, mode)};
-  auto &text = keyboard.subtitle;
+  string secret;
+  const bool password = mode == InputMode::Password;
+  if (password) secret.swap(keyboard.subtitle);
+  auto &text = password ? secret : keyboard.subtitle;
   auto &cursor = keyboard.cursor;
   auto &keys = keyboard.keyboard;
   auto &x = keyboard.column;
@@ -118,6 +121,7 @@ Input UI::input(const string &title, string value, int limit, InputMode mode) {
   int y = 0, topColumn = 5, bottomColumn = 5;
   bool caps = false;
   while (!saving) {
+    if (password) keyboard.subtitle.assign(text.size(), '*');
     switch (Key key = waitKey(keyboard, y)) {
     case Back: return {};
     case Start:

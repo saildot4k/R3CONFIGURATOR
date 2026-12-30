@@ -80,6 +80,7 @@ Key UI::menu(Page page, View &view, int &selected) {
                (view.rows[selected].testTransition || page == Page::ArgumentPicker || page == Page::PathPicker));
       }
     } else if (key == Start && !view.hints.start.empty() && !doc.path.empty()) {
+      if (page == Page::NetworkFields) return Start;
       saving = true;
       return Back;
     } else if (count || key == Back || key == Select || key == Square || key == Triangle) return key;

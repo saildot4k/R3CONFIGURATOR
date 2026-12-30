@@ -101,7 +101,7 @@ struct Section {
 struct Config {
   Lines lines;
   string newline = "\n";
-  bool trailing = true;
+  string finalEnding = "\n"; // Independent of which field sorts last.
   bool bom = false;
   App target = App::Settings;
   static Config parse(const string &data, App app = App::Settings);

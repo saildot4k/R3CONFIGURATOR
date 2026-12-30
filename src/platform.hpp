@@ -60,6 +60,8 @@ struct Document {
   string path, original;
   bool exists = false;
   Config config;
+  Read openText(const string &file);
+  string saveText(string data);
   Read open(App app, const string &file);
   bool changed() const;
   string save();
@@ -73,7 +75,7 @@ enum class Page {
   Default, Main, ConfigDevice, ConfigFile, Categories, Fields,
   LaunchKeys, MenuEntries, MenuEntry, SlotOptions,
   Paths, PathPicker, Arguments, ArgumentPicker, Browser,
-  GameTitles, VideoMode, Compatibility, SaveDialog, Notice
+  GameTitles, VideoMode, Compatibility, SaveDialog, Notice, NetworkFiles, NetworkFields
 };
 struct Hints {
   string cross = {}, square = {}, start = {}, triangle = {}, circle = {};

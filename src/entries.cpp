@@ -188,33 +188,60 @@ void UI::arguments(Values &args, const Strings &paths, bool modified) {
   const ArgumentProfile profile(paths);
   const string path = paths.empty() ? "" : paths.front();
   int sel = 0;
-  if (args.empty()) args = argument(path, profile, args);
+  auto insert = [&](int index) {
+    auto value = argument(path, profile, args);
+    if (!value) return;
+    args.insert(args.begin() + index, Value{*value});
+    sel = index;
+    if (profile.network(*value) && confirm(t("net.prompt"), *value)) networkSettings(profile, *value);
+  };
+  if (args.empty()) insert(0);
   while (!args.empty()) {
     Rows rows;
-    for (auto &a : args) rows.emplace_back(a.text.empty() ? t("common.empty") : a.text, "", argumentHelp(a.text), a.off);
+    for (auto &a : args) {
+      rows.emplace_back(a.text.empty() ? t("common.empty") : a.text, "", argumentHelp(a.text), a.off);
+      rows.back().ticker = Ticker::Title;
+    }
     Key k = entryMenu(Page::Arguments, {t("menu_entries.arguments"), pathLabel(path, args), std::move(rows)},
                       sel, 0, args, true, modified || args != original);
     if (k == Back) return;
     if (k == Select) {
-      auto added = argument(path, profile, args);
-      if (added.empty()) continue;
-      ++sel;
-      args.insert(args.begin() + sel, added.begin(), added.end());
-    } else {
-      auto &arg = args[sel];
-      if (k == OK) {
-        auto val = input(t("menu_entries.edit_argument_prompt"), arg.text);
-        if (val && !val->empty()) arg.text = *val;
-      } else if (k == Triangle) arg.off = !arg.off;
-      else if (k == Square) {
-        const int pair = profile.pairedIndex(args, sel);
-        if (pair >= 0) {
-          args.erase(args.begin() + pair);
-          if (pair < sel) --sel;
-        }
-        args.erase(args.begin() + sel);
+      insert(sel + 1);
+      continue;
+    }
+    auto &arg = args[sel];
+    if (k == Square) {
+      args.erase(args.begin() + sel);
+      continue;
+    }
+    if (k != OK && k != Triangle) continue;
+    string value = arg.text;
+    if (k == OK) {
+      if (profile.network(value)) {
+        Key choice = dialog(t("net.prompt"), value, {t("hint.yes"), {}, {}, label("edit"), label("back")});
+        if (choice == OK) networkSettings(profile, value);
+        if (choice != Triangle) continue;
+      }
+      const string token = value.substr(0, value.find('=') + 1);
+      if (profile.nhddl && (token == "-lang=" || token == "-probe_delay=" || token == "-autolaunch=" ||
+                            token == "-neutrino=" || token == "-dvd=")) {
+        auto param = nhddlParameter(token, value.substr(token.size()));
+        if (!param) continue;
+        value = token + *param;
+      } else {
+        auto text = input(t("menu_entries.edit_argument_prompt"), value);
+        if (!text || text->empty() || *text == value) continue;
+        value = *text;
       }
     }
+    const bool enable = k == Triangle ? arg.off : !arg.off;
+    if (enable && profile.conflicts(args, value, &arg)) {
+      notice(t("path_picker.invalid_selection_title"), t("nhddl.conflict"));
+      continue;
+    }
+    arg.text = value;
+    arg.off = !enable;
+    if (enable && profile.network(value) && confirm(t("net.prompt"), value)) networkSettings(profile, value);
   }
 }
 
@@ -223,9 +250,9 @@ string UI::slotLabel(const Slot &slot, const Values &args) const {
   return t(slot.path.source.line == string::npos ? "common.not_set" : "common.empty");
 }
 
-Preview UI::argsPreview(const Values &args) const {
+Preview UI::argsPreview(const Values &args, const char *separator) const {
   Preview preview;
-  if (!args.empty()) appendArgs(preview, args, t("menu_entries.args_preview"), ", ");
+  if (!args.empty()) appendArgs(preview, args, t("menu_entries.args_preview"), separator);
   return preview;
 }
 
@@ -252,7 +279,10 @@ void UI::editSlot(Entry &entry, int index, const string &button, const Entry &or
     if (!disc) args += ": " + to_string(slot.args.size());
     else if (!slot.args.empty()) args += " (" + to_string(slot.args.size()) + ")";
     const string path = slotLabel(slot, slot.args);
-    Row file(t("menu_entries.path") + ": " + path, "", pathHelp(slot.path.text, slot.args), entry.off || slot.path.off);
+    Row file(t("menu_entries.path") + ": " + path, "", "", entry.off || slot.path.off);
+    auto preview = argsPreview(slot.args, " ");
+    if (preview.text.empty()) file.help = pathHelp(slot.path.text, slot.args);
+    else file.setPreview(std::move(preview), file.disabled);
     file.ticker = Ticker::Title;
     file.triangle = label(file.disabled ? "enable" : "disable");
     const bool changed = !(entry == original);

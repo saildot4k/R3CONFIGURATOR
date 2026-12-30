@@ -51,10 +51,11 @@ Config Config::parse(const string &data, App app) {
   Config cfg;
   cfg.target = app;
   cfg.bom = starts(data, "\xef\xbb\xbf");
-  cfg.trailing = data.empty() || data.back() == '\n' || data.back() == '\r';
-  for (size_t pos = cfg.bom ? 3 : 0; pos < data.size();) {
+  size_t size = data.size();
+  while (size && data[size - 1] == '\0') --size;
+  for (size_t pos = cfg.bom ? 3 : 0; pos < size;) {
     size_t end = data.find_first_of("\r\n", pos);
-    string raw = data.substr(pos, end - pos);
+    string raw = data.substr(pos, std::min(end, size) - pos);
     Line line;
     if (end != string::npos) {
       pos = end + (data.compare(end, 2, "\r\n") == 0 ? 2 : 1);
@@ -75,6 +76,7 @@ Config Config::parse(const string &data, App app) {
     cfg.lines.push_back(std::move(line));
     if (end == string::npos) break;
   }
+  if (!cfg.lines.empty()) cfg.finalEnding = cfg.lines.back().ending;
   return cfg;
 }
 
@@ -96,7 +98,8 @@ string Config::serialize() const {
       if (line.hashes) result += string(line.hashes, '#') + " ";
       result += line.key + " = " + line.value;
     }
-    if (trailing || &line != &lines.back()) result += line.ending.empty() ? newline : line.ending;
+    if (&line == &lines.back()) result += finalEnding;
+    else result += line.ending.empty() ? newline : line.ending;
   }
   return result;
 }
@@ -195,7 +198,7 @@ int rank(const string &value, bool mbr) {
 enum Heading {
   Global, Visibility, Transitions, Colors, CustomMenu, Disc, Modules, Auto, Launch, Items, Titles, Other
 };
-const char *const headings[] = {
+constexpr const char *headings[] = {
   "# [Global]", "# [App visibility]", "# [Scene transitions]", "# [Colors]",
   "# [Custom menu]", "# [Disc and application launch modifiers]", "# [IRX modules]",
   "# [Auto boot]", "# [Launch keys]", "# [Menu entries]", "# [Game titles]", "# [Other]"
@@ -327,14 +330,13 @@ string Config::organized() const {
   };
   Config output;
   output.bom = bom;
-  output.newline = newline == "\r" ? "\n" : newline;
-  output.trailing = trailing;
-  output.lines.reserve(lines.size() + 24);
+  output.newline = newline;
+  output.finalEnding = finalEnding;
+  output.lines.reserve(lines.size() + 2 * std::size(headings));
   auto append = [&](size_t index) {
     const auto &line = lines[index];
     output.lines.push_back(line);
     if (suppress[index]) output.lines.back().update(line.value, suppress[index]);
-    if (line.ending == "\r") output.lines.back().ending = "\n";
   };
   size_t first = 0;
   bool preamble = true;
@@ -354,10 +356,10 @@ string Config::organized() const {
     }
     if (line.key.empty()) {
       if (std::find(std::begin(headings), std::end(headings), line.raw) == std::end(headings)) continue;
-      // Consume only the separator we generate immediately before a header.
+      // Replace our heading and its single separator, keeping other comments.
       size_t end = i;
-      if (end > first && lines[end - 1].raw.empty() && !preamble) --end;
-      for (size_t j = first; j < end; ++j) append(j);
+      if (!preamble && end > first && lines[end - 1].raw.empty()) --end;
+      while (first < end) append(first++);
       first = i + 1;
       preamble = false;
       continue;
@@ -394,6 +396,7 @@ string Config::organized() const {
       if (previous) output.lines.emplace_back();
       output.lines.push_back({{}, {}, 0, headings[group]});
     }
+    previous = &record;
     if (record.last == lines.size()) output.lines.push_back({"", "-dev9=NICHDD"});
     else for (size_t i = record.first; i <= record.last; ++i) append(i);
     if (target == App::MBR && record.order.part == Arg) {
@@ -424,9 +427,21 @@ string Config::organized() const {
         line.update("-dkwdrv=" + path, line.hashes);
       }
     }
-    previous = &record;
   }
   while (first < lines.size()) append(first++);
+  // Sorting fields must not shuffle the separators in mixed-ending files.
+  if (output.lines.size() == lines.size()) {
+    for (size_t i = 0; i < lines.size(); ++i) output.lines[i].ending = lines[i].ending;
+  } else {
+    // A first save can insert headings between previously adjacent assignments.
+    size_t source = 0;
+    for (auto &line : output.lines) {
+      if (line.key.empty()) continue;
+      while (source < lines.size() && lines[source].key.empty()) ++source;
+      if (source == lines.size()) break;
+      line.ending = lines[source++].ending;
+    }
+  }
   return output.serialize();
 }
 

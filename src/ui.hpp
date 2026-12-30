@@ -4,13 +4,15 @@
 #include <optional>
 
 namespace r3 {
-enum class InputMode { Normal, Glyphs, Title, Path };
+enum class InputMode { Normal, Glyphs, Title, Path, Password };
 using Input = std::optional<string>;
 
 struct ArgumentProfile {
   bool nhddl = false, dkwdrv = false, disc = false, patinfo = false;
   explicit ArgumentProfile(const Strings &paths);
-  int pairedIndex(const Values &args, int selected) const;
+  Strings nhddlPaths;
+  bool conflicts(const Values &args, const string &value, const Value *editing = nullptr) const;
+  bool network(const string &arg) const;
 };
 
 struct PathTarget {
@@ -85,7 +87,7 @@ private:
   void paths(Entry &entry, const Section &section, bool modified = false);
   bool editPath(Entry &entry, Group group, int index, bool insert);
   string slotLabel(const Slot &slot, const Values &args) const;
-  Preview argsPreview(const Values &args) const;
+  Preview argsPreview(const Values &args, const char *separator = ", ") const;
   string argCountLabel(size_t count) const;
   void showSlotArgs(Row &row, const Slot *slot) const;
   void editSlot(Entry &entry, int index, const string &button, const Entry &original);
@@ -99,8 +101,11 @@ private:
   string pathHelp(const string &path, const Values &args = {}) const;
   string argumentHelp(const string &value) const;
   Strings pathDevices() const;
-  Input browse(const string &extension, const string &root);
+  Input browse(const string &extension, const string &root, bool literal = false);
   Input path(const string &current, Group group, Values &args, PathTarget target = {});
-  Values argument(const string &launchPath, const ArgumentProfile &profile, const Values &args);
+  Input argument(const string &launchPath, const ArgumentProfile &profile, const Values &args);
+  Input nhddlParameter(const string &token, const string &current = {});
+  void networkSettings(const ArgumentProfile &profile, const string &arg);
+  void networkFields(const string &file);
 };
 } // namespace r3

@@ -39,28 +39,46 @@ string writeVerified(const Document &doc, const string &data) {
 }
 } // namespace
 
-Read Document::open(App app, const string &file) {
+Read Document::openText(const string &file) {
   string data;
   auto result = readFile(file, data);
   if (result != Read::Ok && result != Read::Missing) return result;
-  if (data.find('\0') != string::npos || tooLarge(data)) return Read::Error;
+  // Keep the exact bytes for change detection and recovery. Only a trailing
+  // run of NULs is padding. Never silently drop text after an embedded NUL.
+  const auto nul = data.find('\0');
+  if (nul != string::npos && data.find_first_not_of('\0', nul) != string::npos)
+    return Read::Error;
+  if (tooLarge(data)) return Read::Error;
   path = file;
   exists = result == Read::Ok;
   original = std::move(data);
+  return Read::Ok;
+}
+
+Read Document::open(App app, const string &file) {
+  auto result = openText(file);
+  if (result != Read::Ok) return result;
   config = exists ? Config::parse(original, app) : Config::defaults(app);
   return Read::Ok;
 }
 
-bool Document::changed() const { return !exists || config.serialize() != original; }
+bool Document::changed() const {
+  return !exists || original.compare(0, original.find('\0'), config.serialize()) != 0;
+}
 
-string Document::save() {
-  if (!changed()) return {};
-  string data = config.organized();
+string Document::saveText(string data) {
   if (tooLarge(data)) return "Configuration too large";
   auto error = writeVerified(*this, data);
   if (!error.empty()) return error;
   exists = true;
   original = std::move(data);
+  return {};
+}
+
+string Document::save() {
+  if (!changed()) return {};
+  auto error = saveText(config.organized());
+  if (!error.empty()) return error;
   config = Config::parse(original, config.target);
   return {};
 }

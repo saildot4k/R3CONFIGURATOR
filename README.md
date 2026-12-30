@@ -25,6 +25,19 @@ Hold **SELECT** from launch until the splash appears to expose PSX and HDD choic
 | Settings | `r3configurator.cnf` beside the executable |
 
 
+## NHDDL launch arguments
+
+For an `NHDDL.ELF` entry, the argument picker follows the [NHDDL rewrite](https://github.com/pcm720/nhddl/tree/rewrite). Add one `-device=` argument per device. UDPFS can run alongside SMB or NFS. Enable only one of SMB and NFS. Existing legacy arguments stay in the file until you change or remove them.
+
+Adding a network device offers **Edit network settings?**. Select the argument again to reopen the prompt. Choose the NHDDL folder if several launch paths are possible. The file list shows which files exist and includes only inserted memory cards.
+
+- `ipconfig.cnf` beside NHDDL holds the PS2 IP address, subnet mask and gateway. Set `ip=dhcp` to force DHCP. Leave `ip=` blank to try the memory card first and use DHCP if no IP address is found.
+- For UDPFS, SMB and NFS, NHDDL fills missing IP settings from the first readable `SYS-CONF/IPCONFIG.DAT` on mc0 or mc1, in that order. This shared file requires three static IPv4 values for the address, subnet mask and gateway.
+- `smb.cnf` holds the server IP, username, password and share name. The password is masked on screen and stored in plain text.
+- `nfs.cnf` holds the server IP, export path and optional numeric user and group IDs.
+
+**Start** saves only the open network file. **Back** offers to save or discard edits. Save the launcher configuration separately to keep the argument.
+
 ## Customization
 
 The [sample settings](r3configurator.cnf) list application visibility, button mapping and RGB colors. Video modes are `auto`, `ntsc`, `pal` and `480p`. Keyboard layouts are `qwerty`, `qwertz`, `azerty`, `abnt`, `dvorak` and `abc`. Settings take effect while editing. Discard restores the saved settings.
