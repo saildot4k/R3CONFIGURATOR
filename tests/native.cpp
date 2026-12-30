@@ -82,12 +82,17 @@ void showNotice(const View &view, int milliseconds) {
   screens.push_back(view.title);
   views.push_back(view);
 }
-string languageData(const string &code) {
+string languageData(const string &code, bool firstLineOnly) {
   std::ifstream file("res/lang/" + code + ".lang");
   assert(file);
+  if (firstLineOnly) {
+    string first;
+    std::getline(file, first);
+    return first;
+  }
   return {std::istreambuf_iterator<char>(file), {}};
 }
-Key waitKey(const View &view, int selection) {
+Key UI::waitKey(const View &view, int selection) {
   assert(view.scene != Scene::Dialog || view.title != "Remove");
   for (const auto &row : view.rows) assert(!starts(row.title, "+ "));
   screens.push_back(view.title);
@@ -196,19 +201,17 @@ void menuLayout() {
     assert(layout.buttonsY + layout.offsetY == height - 41);
     assert(layout.helperY + 31 == layout.buttonsY);
     for (bool editor : {false, true}) {
-      for (bool summary : {false, true}) {
-        const auto [top, step, visible, first] = layout.list(editor, summary, 0, 0);
-        assert(first == 0 && top + layout.offsetY == (summary ? 118 : 78));
-        if (!summary) assert(visible == (editor ? editorRows : listRows));
-        assert(top + visible * step + 10 <= layout.helperY);
-        assert(top + (visible + 1) * step + 10 > layout.helperY);
-        for (int count : {1, visible, visible + 1, 50}) {
-          for (int sel = 0; sel < count; ++sel) {
-            int start = layout.list(editor, summary, count, sel).first;
-            assert(start >= 0 && start <= sel && sel < start + visible);
-            if (count <= visible) assert(start == 0);
-            else if (sel == count - 1) assert(start == count - visible);
-          }
+      const auto [top, step, visible, first] = layout.list(editor, 0, 0);
+      assert(first == 0 && top + layout.offsetY == 78);
+      assert(visible == (editor ? editorRows : listRows));
+      assert(top + visible * step + 10 <= layout.helperY);
+      assert(top + (visible + 1) * step + 10 > layout.helperY);
+      for (int count : {1, visible, visible + 1, 50}) {
+        for (int sel = 0; sel < count; ++sel) {
+          int start = layout.list(editor, count, sel).first;
+          assert(start >= 0 && start <= sel && sel < start + visible);
+          if (count <= visible) assert(start == 0);
+          else if (sel == count - 1) assert(start == count - visible);
         }
       }
     }
@@ -353,15 +356,31 @@ void formats() {
     auto data = Config::defaults(id).serialize();
     assert(Config::parse(data).serialize() == data);
   }
-  for (auto code : {"en", "de", "fr", "pl", "pt", "es"}) {
-    auto lang = Config::parse(languageData(code));
-    for (const auto &line : Config::parse(languageData("en")).lines) {
-      if (starts(line.key, "arg_presets.") || starts(line.key, "path_picker.") ||
-          starts(line.key, "nhddl.") || starts(line.key, "net.")) {
-        const auto text = lang.get(line.key);
-        assert(!text.empty() && (text.find("%s") != string::npos) == (line.value.find("%s") != string::npos));
+  const auto english = Config::parse(languageData("en"));
+  for (const auto &code : languages) {
+    const auto lang = Config::parse(languageData(code));
+    assert(lang.lines.front().key == "language_name");
+    std::map<string, string> messages;
+    for (const auto &line : lang.lines) {
+      if (line.hashes || line.raw.empty()) continue;
+      assert(!line.key.empty() && !line.value.empty());
+      assert(messages.emplace(line.key, line.value).second);
+    }
+    for (const auto &line : english.lines) {
+      if (line.hashes || line.key.empty()) continue;
+      const auto &text = messages.at(line.key);
+      for (const string token : {"%s", "PS?BBL", "-dev9=NICHDD", "SCPN_601.60", "LOAD_IRX_E#",
+                                 "smb.cnf", "nfs.cnf", "IPCONFIG.DAT", "r0.00", "p00", "w1"}) {
+        auto occurrences = [&](const string &s) {
+          int count = 0;
+          for (size_t i = 0; (i = s.find(token, i)) != string::npos; i += token.size()) ++count;
+          return count;
+        };
+        assert(occurrences(text) == occurrences(line.value));
       }
     }
+    if (code == "pl") assert(messages.count("menu_entries.path_few") &&
+                             messages.count("menu_entries.entry_few") && messages.count("common.seconds_many"));
     assert(!lang.get("language_name").empty());
     assert(!lang.get("menu_entries.path_many").empty());
     assert(!lang.get("path_picker.dvd_hint").empty());
@@ -370,6 +389,42 @@ void formats() {
                           "options_osdmenu.path_ESR_ELF", "options_osdmbr.dvd_player_path", "options_osdmbr.dvd_esr_path"}) {
       assert(!lang.get(option + ".label").empty() && !lang.get(option + ".desc").empty());
     }
+  }
+}
+
+void configLookups() {
+  for (auto app : {App::PS2BBL, App::PSX, App::FreeMC, App::FreeHD, App::MBR}) {
+    const auto buttons = hotkeys(app);
+    string text = "unknown=preserve\n# unrelated\n";
+    for (const auto &key : buttons) {
+      if (app == App::MBR) {
+        text += "boot_" + key + "=first\n# boot_" + key + "=second\n";
+        text += "arg_boot_" + key + "=legacy\nboot_" + key + "_arg2=new\n";
+      } else {
+        text += "LK_" + key + "_E1=one\n# lk_" + key + "_e1=alt\n";
+        text += "## LK_" + key + "_E3=three\nNAME_" + key + "=App\narg_" + key + "_E3=opt\n";
+      }
+    }
+    const auto cfg = Config::parse(text, app);
+    const auto all = cfg.launchEntries(app, buttons);
+    assert(all.size() == buttons.size());
+    for (size_t i = 0; i < buttons.size(); ++i) {
+      Section section{Group::Launch, buttons[i]};
+      const auto single = cfg.entries(app, section);
+      assert(all[i] == single.front() && all[i].slots.size() == 2);
+      assert(all[i].slots[0].path.source.line == single.front().slots[0].path.source.line);
+      assert(all[i].slots[0].path.source.alternatives == single.front().slots[0].path.source.alternatives);
+    }
+  }
+
+  for (const auto &text : Strings{"", "\r\n", "a = b", "\xef\xbb\xbf# note\r\na = b\nother=2\r"}) {
+    auto cfg = Config::parse(text);
+    assert(cfg.matchesText(text) && cfg.matchesText(text + string(3, '\0')));
+    assert(!cfg.matchesText(text + "\n"));
+    cfg.set("extra", "value", 2);
+    assert(!cfg.matchesText(text) && cfg.matchesText(cfg.serialize()));
+    cfg.lines.pop_back();
+    assert(cfg.matchesText(text));
   }
 }
 
@@ -555,7 +610,7 @@ void recovery() {
   const string file = "mc0:/SYS-CONF/PS2BBL.INI";
   assert(d.open(App::PS2BBL, file) == Read::Ok);
   failRemove = failWrite = file;
-  assert(d.save().find(file) != string::npos && disk.count(file) && d.changed());
+  assert(d.save() == "editor.save_incomplete" && disk.count(file) && d.changed());
   failRemove.clear();
   disk.clear();
   failWrite = file;
@@ -573,7 +628,7 @@ void recovery() {
   failWrite = file;
   assert(!d.save().empty() && disk.at(file) == previous && d.original == previous);
   failRecovery = file;
-  assert(d.save().find("Could not restore") != string::npos);
+  assert(d.save() == "editor.save_restore");
   assert(d.original == previous && d.changed() && disk.size() == 1);
   failRecovery.clear();
   disk[file] = "\xef\xbb\xbfKEY_READ_WAIT_TIME=1500\rDISC_STOP=1\r\nVIDEO_MODE=PAL\n";
@@ -1398,7 +1453,8 @@ void removeLaunchAssignments() {
               {Up, OK, Square, Up, OK, Start, Back}).empty());
 }
 
-Strings dimParts(const Row &row) {
+template<class T>
+Strings dimParts(const T &row) {
   Strings parts;
   size_t last = 0;
   for (const auto &span : row.dimHelp) {
@@ -1520,9 +1576,9 @@ void pathLists() {
   };
   for (App app : {App::OSD, App::HOSD, App::MBR}) {
     const bool mbr = app == App::MBR;
-    auto openPaths = [&](const string &data) -> const Rows & {
+    auto openPaths = [&](const string &data) -> const View & {
       assert(edit(app, data, {Up, OK, OK, Down, Back, Back, Back}) == data);
-      return first(mbr ? Page::Paths : Page::MenuEntry).rows;
+      return first(mbr ? Page::Paths : Page::MenuEntry);
     };
     const string args = mbr ? "boot_auto_arg1=-appid\n# boot_auto_arg2=skip\nboot_auto_arg3=\nboot_auto_arg4=-noflags\n"
                             : "arg_OSDSYS_ITEM_1=-appid\n# arg_OSDSYS_ITEM_1=skip\narg_OSDSYS_ITEM_1=\narg_OSDSYS_ITEM_1=-noflags\n";
@@ -1532,21 +1588,27 @@ void pathLists() {
                                 : "path2_OSDSYS_ITEM_1=b\n# path3_OSDSYS_ITEM_1=c\npath4_OSDSYS_ITEM_1=\n";
     const int firstPath = mbr ? 0 : 1;
     const auto &list = openPaths(name + path + "a\n" + fallback + args);
-    const Rows rows(list.begin() + firstPath, list.end());
+    const Rows rows(list.rows.begin() + firstPath, list.rows.end());
     assert(rows.at(4).heading && rows[4].title == "Arguments:");
     assert(rows.at(5).title == "-appid" && rows.at(6).title == "skip" && rows[6].disabled);
-    assert(rows.at(0).help == "Args: -appid, skip, -noflags" && rows[0].value.empty());
-    assert(rows.at(1).help == rows[0].help && rows.at(2).help == rows[0].help && rows.at(3).help.empty());
-    assert(dimParts(rows[0]) == Strings{"skip"} && dimParts(rows[2]) == Strings{rows[2].help});
-    assert(openPaths(name + path + "dvd\n" + args)[firstPath].help == " Starts the DVD Player or an ESR launcher.");
-    assert(openPaths(name + path + "cdrom\n" + args)[firstPath].help == "Args: -appid, skip, -noflags");
-    assert(openPaths(name + path + "cdrom\n" + (mbr ? "# boot_auto_arg1=skip\n" : "# arg_OSDSYS_ITEM_1=skip\n"))
-               [firstPath].help == "Args: skip");
-    assert(openPaths(name + path + "cdrom\n")[firstPath].help == "Launch the disc with this entry's disc settings.");
+    const auto preview = list.helpFor(rows[0]);
+    assert(preview.help == "Args: -appid, skip, -noflags" && rows[0].value.empty());
+    assert(&list.helpFor(rows[1]).help == &preview.help && &list.helpFor(rows[2]).help == &preview.help);
+    assert(list.helpFor(rows[3]).help.empty());
+    assert(dimParts(preview) == Strings{"skip"} && dimParts(list.helpFor(rows[2])) == Strings{preview.help});
+    auto firstHelp = [&](const string &value) {
+      const auto &view = openPaths(name + path + value);
+      return view.helpFor(view.rows[firstPath]).help;
+    };
+    assert(firstHelp("dvd\n" + args) == " Starts the DVD Player or an ESR launcher.");
+    assert(firstHelp("cdrom\n" + args) == "Args: -appid, skip, -noflags");
+    assert(firstHelp(mbr ? "cdrom\n# boot_auto_arg1=skip\n" : "cdrom\n# arg_OSDSYS_ITEM_1=skip\n") == "Args: skip");
+    assert(firstHelp("cdrom\n") == "Launch the disc with this entry's disc settings.");
   }
   const string start = "boot_start=$PSBBN\nboot_start_arg1=-dev9=NICHDD\n";
   assert(edit(App::MBR, start, {Up, OK, Down, OK, Back, Back, Back}) == start);
-  assert(first(Page::Paths).rows.at(0).help == "Args: -dev9=NICHDD");
+  const auto &startView = first(Page::Paths);
+  assert(startView.helpFor(startView.rows.at(0)).help == "Args: -dev9=NICHDD");
   for (App app : {App::PS2BBL, App::PSX}) {
     const string slots =
         "NAME_TRIANGLE=R3LaunchELF\nNAME_AUTO=Browser 2.0\n"
@@ -1699,6 +1761,19 @@ void pathLists() {
   const auto &rows = first(Page::Paths).rows;
   assert(rows[0].title == "(no paths set)" && rows.at(1).heading && rows.at(2).title == "one");
   assert(Config::parse(saved).get("boot_auto") == "mc0:/BOOT.ELF" && saved.find("one") != string::npos);
+}
+
+void largeSharedPreview() {
+  string data;
+  for (int i = 1; i <= 1000; ++i) data += "boot_auto=usb:/app" + std::to_string(i) + ".elf\n";
+  for (int i = 1; i <= 1000; ++i) data += "boot_auto_arg" + std::to_string(i) + "=" + string(40, 'x') + "\n";
+  assert(edit(App::MBR, data, {Up, OK, OK, Back, Back, Back}) == data);
+  auto view = std::find_if(views.begin(), views.end(), [](const View &v) { return v.page == Page::Paths; });
+  assert(view != views.end() && view->rows.size() == 2001 && view->sharedHelp.text.size() == 42004);
+  for (int i = 0; i < 1000; ++i) {
+    const Row &path = view->rows[i];
+    assert(path.help.empty() && &view->helpFor(path).help == &view->sharedHelp.text);
+  }
 }
 
 void slotArgumentActions() {
@@ -2058,6 +2133,58 @@ void mainLanguage() {
   assert(main.page == Page::Main && main.hints.square == "Einstellungen");
 }
 
+void localizedScreens() {
+  for (const auto &code : languages) {
+    const auto lang = Config::parse(languageData(code));
+    disk.clear();
+    views.clear();
+    disk["mc0:/r3configurator.cnf"] = "default_language=" + code + "\n";
+    const auto file = locations(App::OSD, "mc0:/", true, true).front();
+    disk[file] = "OSDSYS_video_mode=AUTO\n";
+    failRecovery = file;
+    openTarget(App::OSD);
+    presses.insert(presses.end(), {OK, Right, Start, OK, Back, Triangle});
+    exitFromMain();
+    UI({"mc0:/", true, true}).run();
+    failRecovery.clear();
+    assert(presses.empty() && views.front().hints.square == lang.get("main.main_settings"));
+    auto failure = std::find_if(views.begin(), views.end(), [](const View &v) { return v.page == Page::SaveDialog; });
+    assert(failure != views.end() && failure->title == lang.get("editor.save_failed"));
+    auto message = lang.get("editor.save_restore");
+    message.replace(message.find("%s"), 2, file);
+    assert(failure->subtitle == message);
+  }
+
+  disk.clear();
+  disk["mc0:/r3configurator.cnf"] = "default_language=pl\n";
+  const auto file = locations(App::MBR, "mc0:/", true, true).front();
+  disk[file] = "boot_auto=a\nboot_auto=b\nboot_start=a\nboot_start=b\n"
+               "boot_select=a\nboot_select=b\nboot_select=c\nboot_select=d\nboot_select=e\n";
+  views.clear();
+  openTarget(App::MBR);
+  presses.insert(presses.end(), {Up, OK, Back, Back});
+  exitFromMain();
+  UI({"mc0:/", true, true}).run();
+  auto keys = std::find_if(views.begin(), views.end(), [](const View &v) { return v.page == Page::LaunchKeys; });
+  assert(keys != views.end() && keys->rows.at(0).title == "Auto: (2 ścieżki) (0 arg.)");
+  assert(keys->rows.at(1).title == "(2 wpisy) (0 arg.)");
+  assert(keys->rows.at(2).title == "(5 wpisów) (0 arg.)");
+
+  const auto bblFile = locations(App::PS2BBL, "mc0:/", true, true).front();
+  for (const auto &[ms, expected] : std::map<int, string>{
+           {1000, "1 sekunda"}, {1500, "1.5 sekundy"}, {5000, "5 sekund"},
+           {12000, "12 sekund"}, {22000, "22 sekundy"}}) {
+    disk[bblFile] = "KEY_READ_WAIT_TIME=" + std::to_string(ms) + "\n";
+    views.clear();
+    openTarget(App::PS2BBL);
+    presses.insert(presses.end(), {Down, OK, Back, Back});
+    exitFromMain();
+    UI({"mc0:/", true, true}).run();
+    auto fields = std::find_if(views.begin(), views.end(), [](const View &v) { return v.page == Page::Fields; });
+    assert(fields != views.end() && fields->rows.front().value == expected);
+  }
+}
+
 void overlays() {
   disk.clear();
   views.clear();
@@ -2207,7 +2334,7 @@ void browserPreset() {
     auto match = [&](const Row &r) { return r.title == label; };
     assert(std::count_if(view->rows.begin(), view->rows.end(), match) == 1);
     auto row = std::find_if(view->rows.begin(), view->rows.end(), match);
-    assert(row->help.find("SCPN_601.60") != string::npos);
+    assert(view->helpFor(*row).help.find("SCPN_601.60") != string::npos);
   };
   for (App app : {App::HOSD, App::PS2BBL, App::PSX}) {
     const bool loader = bbl(app);
@@ -2753,6 +2880,7 @@ int main() {
   r3::transitionGeometry();
   r3::stickDeadZones();
   r3::formats();
+  r3::configLookups();
   r3::organizedFiles();
   r3::storage();
   r3::recovery();
@@ -2771,6 +2899,7 @@ int main() {
   r3::removeLaunchAssignments();
   r3::launchPreviews();
   r3::pathLists();
+  r3::largeSharedPreview();
   r3::slotArgumentActions();
   r3::sharedEntryActions();
   r3::navigation();
@@ -2780,6 +2909,7 @@ int main() {
   r3::resetPopups();
   r3::exitControls();
   r3::mainLanguage();
+  r3::localizedScreens();
   r3::overlays();
   r3::discLaunchers();
   r3::dvdPaths();

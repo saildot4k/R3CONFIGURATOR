@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <iterator>
+#include <string_view>
 #include <tuple>
 
 namespace r3 {
@@ -19,6 +20,10 @@ string lower(string s) {
 }
 
 bool starts(const string &s, const string &prefix) { return s.compare(0, prefix.size(), prefix) == 0; }
+
+bool endsIgnoreCase(const string &s, const string &lowercaseSuffix) {
+  return s.size() >= lowercaseSuffix.size() && lower(s.substr(s.size() - lowercaseSuffix.size())) == lowercaseSuffix;
+}
 
 bool truth(const string &s) {
   auto v = lower(s);
@@ -90,18 +95,41 @@ Config Config::defaults(App app) {
   return cfg;
 }
 
-string Config::serialize() const {
-  string result = bom ? "\xef\xbb\xbf" : "";
-  for (const auto &line : lines) {
-    if (!line.raw.empty() || line.key.empty()) result += line.raw;
-    else {
-      if (line.hashes) result += string(line.hashes, '#') + " ";
-      result += line.key + " = " + line.value;
+// Save and change detection must see exactly the same bytes, including
+// mixed line endings. A comparison can stop at the first changed part.
+template<class Emit>
+static bool emitText(const Config &cfg, Emit emit) {
+  if (cfg.bom && !emit("\xef\xbb\xbf")) return false;
+  for (const auto &line : cfg.lines) {
+    if (!line.raw.empty() || line.key.empty()) {
+      if (!emit(line.raw)) return false;
+    } else {
+      if (line.hashes && !emit(string(line.hashes, '#') + " ")) return false;
+      if (!emit(line.key) || !emit(" = ") || !emit(line.value)) return false;
     }
-    if (&line == &lines.back()) result += finalEnding;
-    else result += line.ending.empty() ? newline : line.ending;
+    const auto &ending = &line == &cfg.lines.back() ? cfg.finalEnding :
+                         line.ending.empty() ? cfg.newline : line.ending;
+    if (!emit(ending)) return false;
   }
+  return true;
+}
+
+string Config::serialize() const {
+  string result;
+  emitText(*this, [&](std::string_view part) {
+    result += part;
+    return true;
+  });
   return result;
+}
+
+bool Config::matchesText(const string &original) const {
+  std::string_view remaining(original);
+  return emitText(*this, [&](std::string_view part) {
+    if (remaining.substr(0, part.size()) != part) return false;
+    remaining.remove_prefix(part.size());
+    return true;
+  }) && remaining.find_first_not_of('\0') == std::string_view::npos;
 }
 
 static bool sameKey(App app, const string &a, const string &b) {
@@ -280,6 +308,11 @@ void Entry::enableOnly(int slot) {
   for (auto &s : slots) s.path.off = s.index != slot;
 }
 
+void Entry::togglePath(Slot &slot) {
+  if (off) enableOnly(slot.index);
+  else slot.path.off = !slot.path.off;
+}
+
 void Entry::toggle(App app) {
   if (!disabled(app)) {
     off = true;
@@ -445,6 +478,72 @@ string Config::organized() const {
   return output.serialize();
 }
 
+namespace {
+void readAssignment(Entry &entry, const Lines &lines, size_t i, Match m, Group group) {
+  const auto &l = lines[i];
+  // A commented example never shadows an active value. Retain the other
+  // occurrences so moving or renumbering a slot also moves its alternatives.
+  auto select = [&](Source &source) {
+    if (source.line != string::npos) {
+      const auto &previous = lines[source.line];
+      const bool blankFallback = group == Group::Menu && m.part == File &&
+                                 !previous.hashes && !previous.value.empty() && l.value.empty();
+      if (blankFallback || (l.hashes && l.hashes >= previous.hashes)) {
+        source.alternatives.push_back(i);
+        return false;
+      }
+      source.alternatives.push_back(source.line);
+    }
+    source.line = i;
+    return true;
+  };
+  if (m.part == Name) {
+    if (select(entry.nameSource)) {
+      entry.name = l.value;
+      entry.off = l.hashes > 0;
+    }
+  } else if (m.part == File || m.slot) {
+    if (!m.slot) m.slot = entry.slots.size() + 1;
+    auto it = std::lower_bound(entry.slots.begin(), entry.slots.end(), m.slot,
+                               [](const Slot &s, int n) { return s.index < n; });
+    if (it == entry.slots.end() || it->index != m.slot) it = entry.slots.insert(it, Slot{m.slot, {}});
+    if (m.part == File) {
+      if (select(it->path.source)) {
+        it->path.text = l.value;
+        it->path.off = l.hashes > 0;
+      }
+    } else it->args.push_back({l.value, l.hashes > 0, {i}});
+  } else entry.args.push_back({l.value, l.hashes > 0, {i}});
+}
+
+void resolveFlags(Entry &e, const Lines &lines, App app, Group group) {
+  if (group == Group::Launch && !e.slots.empty()) {
+    // An active BBL name with only commented slots is an old or hand-edited
+    // file. Those comments belong to the slots, not to a whole-key toggle.
+    const bool parent = !bbl(app) || e.nameSource.line == string::npos || e.off;
+    e.off = parent && std::all_of(e.slots.begin(), e.slots.end(), [app](const Slot &s) {
+      return s.path.off || (bbl(app) && s.path.text.empty());
+    });
+  }
+  // A menu name controls its visibility even if its paths are still live.
+  // With a disabled parent, a second # marks an independently disabled child.
+  if (bbl(app) && e.nameSource.line != string::npos)
+    e.nameOff = lines[e.nameSource.line].hashes > int(e.off);
+  if (!e.off) return;
+  auto child = [&](Value &v) {
+    if (v.source.line != string::npos) v.off = lines[v.source.line].hashes > 1;
+  };
+  for (auto &arg : e.args) child(arg);
+  for (auto &s : e.slots) {
+    child(s.path);
+    for (auto &arg : s.args) child(arg);
+  }
+  // A name suppressed solely for lack of a path becomes live as soon
+  // as a path is added. Keep individually disabled children disabled.
+  if (e.missingPath(app)) e.off = false;
+}
+} // namespace
+
 vector<Entry> Config::entries(App app, const Section &section) const {
   vector<Entry> out;
   if (section.type != Group::Menu) out.emplace_back().index = 1;
@@ -457,65 +556,35 @@ vector<Entry> Config::entries(App app, const Section &section) const {
       e = out.emplace(e);
       e->index = m.entry;
     }
-    // A commented example never shadows an active value. Retain the other
-    // occurrences so moving or renumbering a slot also moves its alternatives.
-    auto select = [&](Source &source) {
-      if (source.line != string::npos) {
-        const auto &previous = lines[source.line];
-        const bool blankFallback = section.type == Group::Menu && m.part == File &&
-                                   !previous.hashes && !previous.value.empty() && l.value.empty();
-        if (blankFallback || (l.hashes && l.hashes >= previous.hashes)) {
-          source.alternatives.push_back(i);
-          return false;
-        }
-        source.alternatives.push_back(source.line);
-      }
-      source.line = i;
-      return true;
-    };
-    if (m.part == Name) {
-      if (select(e->nameSource)) {
-        e->name = l.value;
-        e->off = l.hashes > 0;
-      }
-    } else if (m.part == File || m.slot) {
-      if (!m.slot) m.slot = e->slots.size() + 1;
-      auto it = std::lower_bound(e->slots.begin(), e->slots.end(), m.slot,
-                                 [](const Slot &s, int n) { return s.index < n; });
-      if (it == e->slots.end() || it->index != m.slot) it = e->slots.insert(it, Slot{m.slot, {}});
-      if (m.part == File) {
-        if (select(it->path.source)) {
-          it->path.text = l.value;
-          it->path.off = l.hashes > 0;
-        }
-      } else it->args.push_back({l.value, l.hashes > 0, {i}});
-    } else e->args.push_back({l.value, l.hashes > 0, {i}});
+    readAssignment(*e, lines, i, m, section.type);
   }
-  for (auto &e : out) {
-    if (section.type == Group::Launch && !e.slots.empty()) {
-      // An active BBL name with only commented slots is an old or hand-edited
-      // file. Those comments belong to the slots, not to a whole-key toggle.
-      const bool parent = !bbl(app) || e.nameSource.line == string::npos || e.off;
-      e.off = parent && std::all_of(e.slots.begin(), e.slots.end(), [app](const Slot &s) {
-        return s.path.off || (bbl(app) && s.path.text.empty());
-      });
-    }
-    // A menu name controls its visibility even if its paths are still live.
-    // With a disabled parent, a second # marks an independently disabled child.
-    if (bbl(app) && e.nameSource.line != string::npos)
-      e.nameOff = lines[e.nameSource.line].hashes > int(e.off);
-    if (!e.off) continue;
-    auto child = [&](Value &v) {
-      if (v.source.line != string::npos) v.off = lines[v.source.line].hashes > 1;
-    };
-    for (auto &arg : e.args) child(arg);
-    for (auto &s : e.slots) {
-      child(s.path);
-      for (auto &arg : s.args) child(arg);
-    }
-    // A name suppressed solely for lack of a path becomes live as soon
-    // as a path is added. Keep individually disabled children disabled.
-    if (e.missingPath(app)) e.off = false;
+  for (auto &entry : out) resolveFlags(entry, lines, app, section.type);
+  return out;
+}
+
+// Dispatch each line to one candidate button, then use the same matcher
+// and flag resolution as the single-section editor.
+vector<Entry> Config::launchEntries(App app, const Strings &buttons) const {
+  vector<Entry> out(buttons.size());
+  Strings names;
+  for (const auto &button : buttons) names.push_back(lower(button));
+  for (size_t i = 0; i < lines.size(); ++i) {
+    const auto &key = lines[i].key;
+    // LK_<button>_E#, ARG_<button>_E#, NAME_<button>, boot_<button>[_arg#]
+    // and the legacy MBR spelling arg_boot_<button>.
+    auto prefix = key.find('_');
+    if (prefix == string::npos) continue;
+    size_t start = app == App::MBR && starts(key, "arg_boot_") ? 9 : prefix + 1;
+    string name = lower(key.substr(start, key.find('_', start) - start));
+    auto button = std::find(names.begin(), names.end(), name);
+    if (button == names.end()) continue;
+    const size_t index = button - names.begin();
+    Match m = match(key, app, {Group::Launch, buttons[index]});
+    if (m.part) readAssignment(out[index], lines, i, m, Group::Launch);
+  }
+  for (auto &entry : out) {
+    entry.index = 1;
+    resolveFlags(entry, lines, app, Group::Launch);
   }
   return out;
 }

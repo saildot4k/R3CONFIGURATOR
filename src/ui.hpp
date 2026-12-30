@@ -19,6 +19,8 @@ struct PathTarget {
   const vector<Slot> *slots = nullptr;
   int replacing = 0; // Zero inserts a new path.
   bool freeAuto = false;
+  static bool exclusive(const string &path, bool freeAuto);
+  static bool canInsert(const vector<Slot> &slots, size_t limit);
   bool conflicts(const string &value) const;
 };
 
@@ -39,10 +41,16 @@ private:
   static int wrap(int index, int count) { return (index % count + count) % count; }
   static int background(App id) { return int(id == App::GSM ? App::OSD : id); }
   string t(const string &key, const string &fallback = {}) const;
+  string formatText(const string &key, const string &value) const;
+  string colon() const { return language == "fr" ? " :" : ":"; }
+  static bool polishFew(size_t n) { return n % 10 >= 2 && n % 10 <= 4 && n % 100 / 10 != 1; }
+  string secondsUnit(int milliseconds) const;
   string label(const string &key) const;
   void translate(string code);
   void apply(const Config &config);
 
+  Key waitKey(const View &view, int selection);
+  Key waitForDialog(const View &view, int selection);
   Key menu(Page page, View &view, int &selected);
   int pick(Page page, const string &title, Rows rows, const string &subtitle = {}, int selected = 0);
   int popup(View &view, int selection, Key anchor, Rows choices);
@@ -56,7 +64,7 @@ private:
   Input input(const string &title, string value = {}, int limit = 255, InputMode mode = InputMode::Normal);
   void glyphs(View &view, int selection, int limit);
 
-  Hints editorHints(const string &action) const;
+  Hints editorHints(const string &action, bool modified = false) const;
   string choiceLabel(const string &name, const string &value) const;
   Row fieldRow(const Field &field, const string &prefix, bool menuLayout) const;
   bool hasPreset(const Field &field, bool menuLayout) const;
@@ -70,6 +78,8 @@ private:
   // Only a completed editing session should bypass the file and device pickers.
   bool edit(const string &file);
 
+  static Row insertRow(string title, const char *key = nullptr);
+  void markActions(Rows &rows, int first, int count, const char *insertKey) const;
   Key actionPopup(View &view, int selected, bool canMove, bool canAdd, bool canRemove, bool moving);
   template<class Swap>
   Key rowActions(View &view, int &selected, int first, int size, bool canAdd, bool canRemove, Swap swapRows);
@@ -81,8 +91,8 @@ private:
   void launches();
   Section autoSection() const { return {Group::Launch, bbl(app) ? "AUTO" : "Auto"}; }
   Preview launchPreview(const Entry &entry, string *summary = nullptr, bool autoboot = false) const;
-  void appendAutoRows(Rows &rows) const;
-  void editAuto(View &view, int &sel, Key key);
+  void appendAutoRows(Rows &rows, const Entry &entry) const;
+  void editAuto(View &view, int &sel, Key key, const Entry &original);
   void moveEsr(View &view, int &sel, const Fields &options, int first);
   void menus();
   void sharedEntry(Entry &entry, const Section &section, bool modified);
@@ -93,7 +103,6 @@ private:
   string argCountLabel(size_t count) const;
   void showSlotArgs(Row &row, const Slot *slot) const;
   void editSlot(Entry &entry, int index, const string &button, const Entry &original);
-  void markActions(Rows &rows, int first, bool empty, const char *insertKey) const;
   int appendArguments(Rows &rows, const Values &args) const;
   void argumentAction(Key key, Values &args, int &selected, int first, const Strings &paths);
 

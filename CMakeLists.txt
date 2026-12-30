@@ -18,7 +18,8 @@ option(POWERPC_UART "Enable PowerPC UART" OFF)
 
 set(SOURCES
     src/main.cpp src/config.cpp src/schema.cpp src/document.cpp src/network.cpp
-    src/ui.cpp src/editor.cpp src/keyboard.cpp src/entries.cpp src/paths.cpp src/display.cpp
+    src/ui.cpp src/editor.cpp src/keyboard.cpp src/display.cpp
+    src/entries.cpp src/actions.cpp src/arguments.cpp src/paths.cpp
     src/devices/init.cpp src/devices/pad.cpp src/devices/mc.cpp
     src/devices/storage.cpp src/devices/utils.cpp
 )

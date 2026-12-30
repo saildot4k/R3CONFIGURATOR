@@ -77,7 +77,7 @@ Input UI::digits(const Field &field, const string &value, View &view, int sel) {
     if (timer) {
       row.value.insert(places - 3, ".");
       if (pos >= places - 3) ++row.digit;
-      row.value += " " + t(v[0] == 1000 ? "common.second" : "common.seconds");
+      row.value += " " + secondsUnit(v[0]);
     }
     char hex[64];
     if (color) {
@@ -204,10 +204,10 @@ Row UI::fieldRow(const Field &field, const string &prefix, bool menuLayout) cons
     row.dimValue = !on;
   } else if (field.kind == Path && !value.empty()) row.value = pathLabel(value);
   else if (isTimer(field)) {
-    double seconds = numberValue(field, value) / 1000.;
+    const int milliseconds = numberValue(field, value);
     char time[32];
-    std::snprintf(time, sizeof(time), "%g", seconds);
-    row.value = string(time) + " " + t(seconds == 1 ? "common.second" : "common.seconds");
+    std::snprintf(time, sizeof(time), "%g", milliseconds / 1000.);
+    row.value = string(time) + " " + secondsUnit(milliseconds);
   } else {
     row.value = choiceLabel(name, value);
     row.dimValue = field.key == "LOGO_DISPLAY" && value == "0";
@@ -327,18 +327,22 @@ void UI::fields(const Fields &options, const string &title) {
       }
       for (int i = firstEsr; i < firstEsr + 3; ++i) rows[i].actionable = filled > 1;
     }
-    if (autoBoot) appendAutoRows(rows);
-    else if (bbl(app)) rows.emplace_back(t("options_bbl._bbl_irx_entries.label"), "", t("options_bbl._bbl_irx_entries.desc"));
+    vector<Entry> automatic;
+    if (autoBoot) {
+      automatic = cfg.entries(app, autoSection());
+      appendAutoRows(rows, automatic.front());
+    } else if (bbl(app)) rows.emplace_back(t("options_bbl._bbl_irx_entries.label"), "", t("options_bbl._bbl_irx_entries.desc"));
 
     Key key = menu(Page::Fields, editor, sel);
     if (key == Back) return;
     if (sel >= int(options.size())) {
-      if (autoBoot) editAuto(editor, sel, key);
+      if (autoBoot) editAuto(editor, sel, key, automatic.front());
       else if (key == OK) {
         Section irx{Group::IRX};
-        auto entries = cfg.entries(app, irx);
+        const auto original = cfg.entries(app, irx);
+        auto entries = original;
         paths(entries.front(), irx);
-        if (entries != cfg.entries(app, irx)) cfg.replace(app, irx, entries);
+        if (entries != original) cfg.replace(app, irx, entries);
       }
       continue;
     }
@@ -419,7 +423,7 @@ bool UI::edit(const string &file) {
       if (action != OK) continue;
     }
     string error = doc.save();
-    if (!error.empty()) alert(t("editor.save_failed"), error, Page::SaveDialog);
+    if (!error.empty()) alert(t("editor.save_failed"), formatText(error, doc.path), Page::SaveDialog);
     else {
       if (app == App::Settings) previous = doc.config;
       notice(t("editor.saved"), file);

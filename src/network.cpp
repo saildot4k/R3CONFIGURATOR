@@ -110,6 +110,7 @@ void writeOption(Config &cfg, const string &key, const string &value) {
 
 Strings launchFolders(const Strings &paths) {
   Strings folders;
+  std::optional<CardSlots> cards;
   auto add = [&](const string &path) {
     auto dir = workingDirectory(path);
     if (dir.empty() || dir.find(':') == string::npos || dir.find('?') != string::npos) return;
@@ -117,8 +118,9 @@ Strings launchFolders(const Strings &paths) {
   };
   for (const auto &path : paths) {
     if (starts(path, "mc?:") || starts(path, "mmce?:")) {
+      if (!cards) cards.emplace();
       for (int i = 0; i < 2; ++i)
-        if (cardPresent(i)) add(string(path).replace(path.find('?'), 1, to_string(i)));
+        if (cards->present[i]) add(string(path).replace(path.find('?'), 1, to_string(i)));
     } else if (starts(path, "usb:") || starts(path, "mass:")) {
       for (int i = 0; i < 2; ++i) add("usb" + to_string(i) + path.substr(path.find(':')));
     } else add(path);
@@ -149,8 +151,9 @@ void UI::networkSettings(const ArgumentProfile &profile, const string &arg) {
         if (arg == "-device=nfs") files.push_back(dir + "nfs.cnf");
         files.push_back(dir + "ipconfig.cnf");
       }
+      const CardSlots cards;
       for (int i = 0; i < 2; ++i)
-        if (cardPresent(i)) files.push_back("mc" + to_string(i) + ":/SYS-CONF/IPCONFIG.DAT");
+        if (cards.present[i]) files.push_back("mc" + to_string(i) + ":/SYS-CONF/IPCONFIG.DAT");
       if (files.empty()) return notice(t("main.which_file"), t("main.no_location"));
       Rows rows;
       for (const auto &path : files) {
@@ -170,7 +173,7 @@ void UI::networkSettings(const ArgumentProfile &profile, const string &arg) {
           const auto &key = file.fields[i].key;
           if (key == "pass") continue;
           if (!preview.text.empty()) preview.text += ", ";
-          preview.text += (key == "ip" ? "IP" : t("net." + key)) + ": ";
+          preview.text += (key == "ip" ? "IP" : t("net." + key)) + colon() + " ";
           const auto &value = file.values[i];
           preview.append(value.empty() ? t("common.not_set") : value, value.empty());
         }
@@ -245,7 +248,7 @@ void UI::networkFields(const string &path) {
     }
     string error = file.document.saveText(std::move(data));
     if (error.empty()) return notice(t("editor.saved"), path);
-    alert(t("editor.save_failed"), error, Page::SaveDialog);
+    alert(t("editor.save_failed"), formatText(error, path), Page::SaveDialog);
   }
 }
 } // namespace r3

@@ -11,8 +11,22 @@ string UI::t(const string &key, const string &fallback) const {
 
 string UI::label(const string &key) const { return t("menu_entries." + key + "_label"); }
 
-Hints UI::editorHints(const string &action) const {
-  return {action, {}, doc.changed() ? label("save_config") : "", {}, label("back")};
+string UI::formatText(const string &key, const string &value) const {
+  string text = t(key);
+  auto marker = text.find("%s");
+  if (marker != string::npos) text.replace(marker, 2, value);
+  return text;
+}
+
+string UI::secondsUnit(int milliseconds) const {
+  if (milliseconds == 1000 || (language == "fr" && milliseconds < 2000)) return t("common.second");
+  if (language == "pl" && milliseconds % 1000 == 0 && !polishFew(milliseconds / 1000))
+    return t("common.seconds_many");
+  return t("common.seconds");
+}
+
+Hints UI::editorHints(const string &action, bool modified) const {
+  return {action, {}, modified || doc.changed() ? label("save_config") : "", {}, label("back")};
 }
 
 void UI::translate(string code) {
@@ -21,13 +35,12 @@ void UI::translate(string code) {
   strings.clear();
   auto merge = [&](const string &data) {
     for (auto &l : Config::parse(data).lines)
-      if (!l.hashes && !l.key.empty()) strings[l.key] = l.value;
+      if (!l.hashes && !l.key.empty()) strings[std::move(l.key)] = std::move(l.value);
   };
   // These names belong to the target language, independent of the active translation.
   for (const auto &id : languages) {
-    auto data = languageData(id);
     strings["options_r3configurator.default_language.enumDisplayMap." + id] =
-        Config::parse(data.substr(0, data.find('\n'))).get("language_name", id);
+        Config::parse(languageData(id, true)).get("language_name", id);
   }
   auto uppercaseLabel = [&](const string &field, const string &id) {
     string name = id;
@@ -110,7 +123,7 @@ int UI::popup(View &view, int selection, Key anchor, Rows choices) {
   }
 }
 
-static Key waitForDialog(const View &view, int selection) {
+Key UI::waitForDialog(const View &view, int selection) {
   while (true) {
     Key key = waitKey(view, selection);
     if (key == OK || key == Back || (key == Triangle && !view.hints.triangle.empty())) return key;
@@ -157,10 +170,9 @@ void UI::selectConfig() {
   while (true) {
     Strings files;
     Rows devices;
-    const bool present[] = {cardPresent(0), cardPresent(1)};
+    const CardSlots cards;
     for (const auto &file : locations(target, platform.cwd, platform.psx, platform.hdd)) {
-      if ((starts(file, "mc0:") || starts(file, "mmce0:")) && !present[0]) continue;
-      if ((starts(file, "mc1:") || starts(file, "mmce1:")) && !present[1]) continue;
+      if (!cards.allows(file)) continue;
       if ((starts(platform.cwd, "usb0:") && (starts(file, "usb1:") || starts(file, "mass1:"))) ||
           (starts(platform.cwd, "usb1:") && (starts(file, "usb0:") || starts(file, "mass:")))) continue;
       files.push_back(file);
@@ -177,7 +189,7 @@ void UI::selectConfig() {
     if (freeBoot(target)) {
       if (edit(file)) return;
     } else if (bbl(target)) {
-      // Lua offers exactly the selected device's default and its locked INI browser.
+      // Keep the INI browser rooted on the selected device.
       View choices{t("main.which_file"), "", {file, t("main.select_config_browse_ini")},
                    {t("hint.load"), {}, {}, {}, label("back")}};
       choices.rows.front().ticker = Ticker::Title;

@@ -11,6 +11,7 @@ using Strings = vector<string>;
 string trim(const string &s);
 string lower(string s);
 bool starts(const string &s, const string &prefix);
+bool endsIgnoreCase(const string &s, const string &lowercaseSuffix);
 // DESR loaders may include the unit number in argv[0]. Both refer to unit zero.
 inline void normalizeXfrom(string &path) {
   if (starts(path, "xfrom0:")) path.erase(5, 1);
@@ -87,6 +88,7 @@ struct Entry {
   bool missingPath(App app) const;
   bool disabled(App app) const { return off || missingPath(app); }
   void enableOnly(int slot);
+  void togglePath(Slot &slot);
   void toggle(App app);
   bool operator==(const Entry &e) const {
     return index == e.index && name == e.name && off == e.off && slots == e.slots && args == e.args;
@@ -107,11 +109,13 @@ struct Config {
   static Config parse(const string &data, App app = App::Settings);
   static Config defaults(App app);
   string serialize() const;
+  bool matchesText(const string &original) const;
   string organized() const;
   string get(const string &key, const string &fallback = {}) const;
   void set(const string &key, const string &value, int hashes = 0);
   void erase(const string &key);
   vector<Entry> entries(App app, const Section &section) const;
+  vector<Entry> launchEntries(App app, const Strings &buttons) const;
   void replace(App app, const Section &section, const vector<Entry> &entries);
 };
 } // namespace r3

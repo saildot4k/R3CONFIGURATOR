@@ -18,24 +18,24 @@ string writeVerified(const Document &doc, const string &data) {
   string current;
   Read state = readFile(path, current);
   if (doc.exists ? state != Read::Ok || current != doc.original : state != Read::Missing)
-    return "Device or file changed. Reopen the file.";
+    return "editor.save_changed";
   if (doc.exists && data == doc.original) return {};
 
   Write result = writeFile(path, data, !doc.exists);
-  if (result == Write::Unopened) return "Cannot write " + path;
+  if (result == Write::Unopened) return "editor.save_write";
   state = readFile(path, current);
   if (result == Write::Complete && state == Read::Ok && current == data) return {};
 
   // Only undo a partial write if the file still contains our write prefix.
   // A different file may have appeared if the device was swapped.
-  if (!doc.exists && state == Read::Missing) return "Write or verification failed";
-  if (state != Read::Ok || !starts(data, current)) return "Could not verify " + path;
+  if (!doc.exists && state == Read::Missing) return "editor.save_unconfirmed";
+  if (state != Read::Ok || !starts(data, current)) return "editor.save_verify";
   if (doc.exists) {
     if (writeFile(path, doc.original, false) != Write::Complete ||
         readFile(path, current) != Read::Ok || current != doc.original)
-      return "Could not restore " + path;
-  } else if (!removeFile(path)) return "Check incomplete file " + path;
-  return "Write or verification failed";
+      return "editor.save_restore";
+  } else if (!removeFile(path)) return "editor.save_incomplete";
+  return "editor.save_unconfirmed";
 }
 } // namespace
 
@@ -63,11 +63,11 @@ Read Document::open(App app, const string &file) {
 }
 
 bool Document::changed() const {
-  return !exists || original.compare(0, original.find('\0'), config.serialize()) != 0;
+  return !exists || !config.matchesText(original);
 }
 
 string Document::saveText(string data) {
-  if (tooLarge(data)) return "Configuration too large";
+  if (tooLarge(data)) return "editor.save_large";
   auto error = writeVerified(*this, data);
   if (!error.empty()) return error;
   exists = true;

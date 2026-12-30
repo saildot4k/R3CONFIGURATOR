@@ -1,4 +1,4 @@
-#include "platform.hpp"
+#include "ui.hpp"
 #include "layout.hpp"
 #include "transition.hpp"
 #include "controls.hpp"
@@ -31,8 +31,13 @@ ASSET(lang_pl);
 #undef ASSET
 
 namespace r3 {
-string languageData(const string &code) {
-#define LANG(id) if (code == #id) return string(reinterpret_cast<char *>(lang_##id), size_lang_##id)
+string languageData(const string &code, bool firstLineOnly) {
+  auto read = [firstLineOnly](const unsigned char *data, size_t size) {
+    const auto *start = reinterpret_cast<const char *>(data);
+    const auto *end = start + size;
+    return string(start, firstLineOnly ? std::find(start, end, '\n') : end);
+  };
+#define LANG(id) if (code == #id) return read(lang_##id, size_lang_##id)
   LANG(en);
   LANG(es);
   LANG(fr);
@@ -60,6 +65,7 @@ LogoPose pose;
 LogoFlip logoFlip;
 ChannelHighlight channelHighlight;
 TextTicker rowTicker, helpTicker;
+float helpX = 0;
 
 u64 rgba(unsigned rgb, float alpha) {
   return GS_SETREG_RGBA((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, int(alpha * 128));
@@ -435,10 +441,14 @@ void tickerText(float x, int y, const string &s, unsigned color, float limit,
   if (ticker) ticker->schedule(afterFirst, false, timing);
 }
 
-void description(const Row &row) {
-  const float w = width(row.help, true);
-  const float x = std::max(40.f, 282 - std::floor(w/2));
-  tickerText(x, layout.helperY, row.help, fg, 560, &helpTicker, TextTicker::help, true, row.dimHelp);
+void description(View::RowHelp row) {
+  if (!helpX) {
+    // Once the text reaches the left margin, the rest cannot affect centering.
+    float w = 0;
+    for (size_t i = 0; i < row.help.size() && w < 484;) w += nextGlyph(row.help, i, true).advance;
+    helpX = std::max(40.f, 282 - std::floor(w/2));
+  }
+  tickerText(helpX, layout.helperY, row.help, fg, 560, &helpTicker, TextTicker::help, true, row.dimHelp);
 }
 
 int drawListIcon(const string &name, int x, int y) {
@@ -486,10 +496,9 @@ void menuRows(const View &view, int selection) {
     const int x = drawListIcon(view.titleIcon, 40, header);
     text(x, header, view.title, 0xffffff, 600 - x);
     text(40, header + 22, view.subtitle, muted);
-    if (!view.summary.empty()) text(40, header + 44, view.summary, muted);
   }
   const int count = view.rows.size();
-  const auto [top, step, visible, first] = layout.list(editor, !view.summary.empty(), count, selection);
+  const auto [top, step, visible, first] = layout.list(editor, count, selection);
   int left = editor ? 56 : 60, right = count > visible ? 584 : 600;
   for (int i = first; i < std::min(count, first + visible); ++i) {
     int y = top + (i - first) * step;
@@ -529,7 +538,7 @@ void menuRows(const View &view, int selection) {
     box(593, top + 1, 6, height - 2, bg);
     box(593, top + 1 + (height - 2 - thumb) * first / (count - visible), 6, thumb, fg);
   }
-  if (count) description(view.rows[selection]);
+  if (count) description(view.helpFor(view.rows[selection]));
   if (view.scene == Scene::Exit) {
     int w = std::min(512.f, width(view.prompt));
     opacity *= 110.f/128;
@@ -670,6 +679,7 @@ void enterView(const View &view, int selection, Key lastKey, int panelFrame) {
     channelHighlight = {};
   logoFlip.select(view.scene == Scene::Main ? view.background : -1, lastKey == Down);
   rowTicker = helpTicker = {};
+  helpX = 0;
   const bool animate = history.enter(view) && transition != "cut";
   if (!animate) return draw(view, selection, float(panelFrame) / panelFrames);
   for (int frame = 0; frame < frames; ++frame)
@@ -804,7 +814,7 @@ void showNotice(const View &view, int milliseconds) {
   pad.previous = pad_buttons(0, swapButtons);
 }
 
-Key waitKey(const View &view, int selection) {
+Key UI::waitKey(const View &view, int selection) {
   static Key lastKey = None;
   static bool panelOpen = false;
   static bool eggShown = false;
@@ -843,8 +853,7 @@ Key waitKey(const View &view, int selection) {
 
     if (!eggShown && activity.update(sticks)) {
       eggShown = true;
-      View egg{"We love Katamari too!", "However please refrain from flicking your stick",
-               {"and play your PlayStation 2."}, {{}, {}, {}, {}, "Back"}};
+      View egg{t("main.egg_title"), t("main.egg_hint"), {t("main.egg_end")}, {{}, {}, {}, {}, label("back")}};
       const auto previous = history;
       while (waitKey(egg, 0) != Back) {}
       panelOpen = view.hasPopup();

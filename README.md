@@ -25,11 +25,17 @@ Hold **SELECT** from launch until the splash appears to expose PSX and HDD choic
 | Settings | `r3configurator.cnf` beside the executable |
 
 
+## Editing paths and arguments
+
+OSDMenu, HOSDMenu and OSDMenu MBR share arguments across the fallback paths of each entry or launch key. PS2BBL and PSXBBL keep arguments with each individual path. Select an empty row to add a path or argument. Press **Square** for the actions shown in the footer, or **Triangle** to enable or disable the selected item.
+
+Editing an existing `-gsm=` argument opens the video mode and compatibility choices. **Off** disables the argument and keeps its last value.
+
 ## NHDDL launch arguments
 
 For an `NHDDL.ELF` entry, the argument picker follows the [NHDDL rewrite](https://github.com/pcm720/nhddl/tree/rewrite). Add one `-device=` argument per device. UDPFS can run alongside SMB or NFS. Enable only one of SMB and NFS. Existing legacy arguments stay in the file until you change or remove them.
 
-Adding a network device offers **Edit network settings?**. Select the argument again to reopen the prompt. Choose the NHDDL folder if several launch paths are possible. The file list shows which files exist and includes only inserted memory cards.
+Adding a network device offers **Edit network settings?**. To reopen the prompt, edit the argument. In PS2BBL and PSXBBL, confirm the selected preset again. Choose the NHDDL folder if several launch paths are possible. The file list shows which files exist and includes only inserted memory cards.
 
 - `ipconfig.cnf` beside NHDDL holds the PS2 IP address, subnet mask and gateway. Set `ip=dhcp` to force DHCP. Leave `ip=` blank to try the memory card first and use DHCP if no IP address is found.
 - For UDPFS, SMB and NFS, NHDDL fills missing IP settings from the first readable `SYS-CONF/IPCONFIG.DAT` on mc0 or mc1, in that order. This shared file requires three static IPv4 values for the address, subnet mask and gateway.
@@ -42,7 +48,7 @@ Adding a network device offers **Edit network settings?**. Select the argument a
 
 The [sample settings](r3configurator.cnf) list application visibility, button mapping and RGB colors. Video modes are `auto`, `ntsc`, `pal` and `480p`. Keyboard layouts are `qwerty`, `qwertz`, `azerty`, `abnt`, `dvorak` and `abc`. Settings take effect while editing. Discard restores the saved settings.
 
-Use `default_language` with `en`, `de`, `es`, `fr`, `pl` or `pt`. To override text, place a UTF-8 `strings.lang` file next to the ELF using [the English catalog](res/lang/en.lang) as a template. Each line contains a key, an equals sign and text. Missing entries use the built-in translation. An override disables language cycling. A local `font.ttf` can replace the bundled font. The glyph atlas covers basic Latin, Latin-1 and Latin Extended-A.
+Use `default_language` with `en`, `de`, `es`, `fr`, `pl` or `pt`. To override text, place a UTF-8 `strings.lang` file next to the ELF using [the English catalog](res/lang/en.lang) as a template. Each line contains a key, an equals sign and text. Missing entries use the built-in translation. A local `font.ttf` can replace the bundled font. The glyph atlas covers basic Latin, Latin-1 and Latin Extended-A.
 
 Previous `strings.lua` overrides need conversion to `strings.lang`. No scripts are executed.
 

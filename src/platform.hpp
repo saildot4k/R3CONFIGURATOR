@@ -48,6 +48,15 @@ inline string launchDirectory(const string &elf, Read (*probe)(const string &)) 
 
 Platform startup(const string &elf);
 bool cardPresent(int slot);
+// Probe once per picker refresh. A device change can reset the IOP.
+struct CardSlots {
+  bool present[2] = {cardPresent(0), cardPresent(1)};
+  bool allows(const string &path) const {
+    if (starts(path, "mc0:") || starts(path, "mmce0:")) return present[0];
+    if (starts(path, "mc1:") || starts(path, "mmce1:")) return present[1];
+    return true;
+  }
+};
 bool deviceReady(const string &device);
 void loadDrivers(const string &device);
 Read list(const string &path, vector<File> &files);
@@ -61,6 +70,7 @@ struct Document {
   bool exists = false;
   Config config;
   Read openText(const string &file);
+  // Both save methods return an empty string on success or a translation key on failure.
   string saveText(string data);
   Read open(App app, const string &file);
   bool changed() const;
@@ -105,7 +115,7 @@ struct Row {
   string icon = {};
   string triangle = {};
   bool actionable = false, removable = false, insert = false, testTransition = false, inlineValue = false;
-  bool heading = false;
+  bool heading = false, useSharedHelp = false;
   const char *insertKey = "insert";
   Ticker ticker = Ticker::None;
   Row(const char *title) : title(title) {}
@@ -137,10 +147,19 @@ struct View {
   size_t cursor = 0;
   Strings credits = {};
   string prompt = {};
-  string summary = {};
+  Preview sharedHelp = {};
   Popup popup = {};
   Page page = Page::Default;
   string titleIcon = {};
+
+  struct RowHelp {
+    const string &help;
+    const vector<DimSpan> &dimHelp;
+  };
+  RowHelp helpFor(const Row &row) const {
+    if (!row.useSharedHelp) return {row.help, row.dimHelp};
+    return {sharedHelp.text, row.disabled ? row.dimHelp : sharedHelp.dim};
+  }
 
   bool hasPopup() const { return scene == Scene::Credits || popup.anchor != None; }
   bool closesPopup(Key key) const {
@@ -153,9 +172,8 @@ struct View {
 };
 void configure(const Config &settings, const string &cwd);
 void shutdownDisplay();
-Key waitKey(const View &view, int selection);
 void showNotice(const View &view, int milliseconds);
 void loading(const View &view);
 bool waitDeviceFrames(int frames, bool allowBack);
-string languageData(const string &code);
+string languageData(const string &code, bool firstLineOnly = false);
 } // namespace r3
